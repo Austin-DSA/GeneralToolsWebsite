@@ -3,6 +3,7 @@ import logging
 import dataclasses
 import pytz
 
+from django.conf import settings
 from django.shortcuts import render, redirect, get_object_or_404
 from django.http import HttpResponseForbidden, HttpResponseBadRequest, JsonResponse
 from django.contrib.auth.decorators import permission_required, login_required
@@ -89,6 +90,41 @@ def _buildEventPayload(eventInfo, ignoreResolveableConflicts) -> dict:
         "zoomRequired": eventInfo.zoomRequired,
         "ignoreResolveableConflicts": ignoreResolveableConflicts,
     }
+
+
+# What a conflict says when the viewer has no standing to read the chapter's
+# calendars: the slot is taken, but not by what.
+REDACTED_CONFLICT_TITLE = "Another scheduled event"
+
+
+def _redactConflictsFor(user, owner, conflicts):
+    """Strip third-party event titles and Zoom host accounts for a viewer who is
+    not an authorizer for `owner`, if settings.REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS
+    is on.
+
+    A conflict check runs against the chapter's central Zoom and Google Calendar
+    under service credentials, so it can see everything on them. Today those
+    calendars are visible to anyone who could reach this view anyway, so the
+    setting defaults off and this returns every conflict untouched.
+
+    If a future calendar gains a real access layer (e.g. a private committee
+    calendar), turn the setting on: the requester still needs to know a slot is
+    taken and when it frees up - that is the actionable part, and start/end stay
+    even when redacting. Only the event's TITLE and the host's Zoom account are
+    withheld, and only from a viewer with no standing to read that layer.
+
+    Authorizers for the owner are always exempt: they already reach the same
+    detail through the approve flow, so redacting there would only remove
+    information they are entitled to.
+    """
+    if not settings.REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS:
+        return conflicts
+    if user in owner.authorizers.all():
+        return conflicts
+    return [
+        dataclasses.replace(conflict, title=REDACTED_CONFLICT_TITLE, zoomUser=None)
+        for conflict in conflicts
+    ]
 
 
 @login_required
@@ -271,7 +307,11 @@ def new_delegated_event(request):
                 "PublishDelegatedEvent: Event Request Creation Failed with Unresolveable Conflict %s",
                 str(result),
             )
-            # Convert conflict times to timezone specified in form, then make naiive
+            # This dry run reached the central Zoom/gCal under service
+            # credentials on behalf of a requester who needed no authorizer
+            # membership to get here, so the conflicts are redacted before they
+            # reach the page. Logged in full above for operators.
+            result.conflicts = _redactConflictsFor(request.user, owner, result.conflicts)
             return render(
                 request,
                 "tools/new-delegated-event/unresolveable.html",
@@ -283,6 +323,7 @@ def new_delegated_event(request):
                 "PublishDelegatedEvent: Event Request Failed with Unresolveable Conflict %s",
                 str(result),
             )
+            result.conflicts = _redactConflictsFor(request.user, owner, result.conflicts)
             return render(
                 request, "tools/new-delegated-event/resolveable.html", dataclasses.asdict(result)
             )

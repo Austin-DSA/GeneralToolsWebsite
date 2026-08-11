@@ -49,6 +49,17 @@ SECRET_KEY = env("SECRET_KEY")
 # same-day visitor-uniqueness continuity.
 LINK_TRACKING_SALT = env("LINK_TRACKING_SALT", default=SECRET_KEY)
 
+# How long a LinkEvent row is kept before prune_link_events deletes it (see
+# tools/management/commands/prune_link_events.py, scheduled by tasks.py).
+# LinkEvent is written on every public click/scan with no upper bound, so
+# without a retention window the table grows forever - both an availability
+# problem (it shares the Django DB with everything else) and a data-minimization
+# one: national's Membership List Guide asks that member-derived files be deleted
+# regularly, and we should not hold visitor logs indefinitely just because they
+# are cheap to append. 180 days keeps season-over-season comparison while
+# bounding growth. Set to 0 to disable pruning entirely (not recommended).
+LINK_EVENT_RETENTION_DAYS = env.int("LINK_EVENT_RETENTION_DAYS", default=180)
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env("DEBUG")
 
@@ -83,6 +94,47 @@ CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 # (og:image, og:url) advertise the wrong scheme. Plain runserver sends no
 # header and falls back to the actual scheme.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Mark the session and CSRF cookies Secure so the browser never puts them on a
+# plaintext request. Without this Django uses its non-Secure default, and
+# nginx-conf/tools-website.conf's port-80 "return 301 https://..." does NOT
+# save us: the browser has already sent its cookies in cleartext by the time it
+# reads the redirect, so a network-positioned observer can lift an
+# authenticated session before the first HTTPS byte.
+#
+# Keyed off DEBUG rather than hardcoded True: plain `runserver` is HTTP, and a
+# Secure cookie there would simply never come back, breaking local login. The
+# explicit env overrides exist for tools-website-no-ssl.conf, which serves the
+# app over HTTP on purpose behind a Cloudflare-style tunnel - if that tunnel
+# terminates TLS the defaults below are still correct, but the knob is there if
+# a deployment genuinely cannot offer HTTPS to the browser.
+SESSION_COOKIE_SECURE = env.bool("SESSION_COOKIE_SECURE", default=not DEBUG)
+CSRF_COOKIE_SECURE = env.bool("CSRF_COOKIE_SECURE", default=not DEBUG)
+
+# HSTS is deliberately OPT-IN (0 = no header) rather than defaulted on. It is
+# the one security header a mistake in which cannot be walked back: once a
+# browser has cached "this host is HTTPS-only" it refuses plaintext for the
+# full duration, so switching it on for a domain that later needs HTTP (or
+# whose cert lapses) locks users out with no server-side undo. Turn it on per
+# deployment once TLS is known-good and renewing:
+#     SECURE_HSTS_SECONDS=31536000
+# Ramp up from a small value (e.g. 300) first, and only add PRELOAD once
+# INCLUDE_SUBDOMAINS is true and every subdomain is on HTTPS.
+SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False)
+SECURE_HSTS_PRELOAD = env.bool("SECURE_HSTS_PRELOAD", default=False)
+
+# The delegated-request conflict page (tools/eventViews.py:_redactConflictsFor)
+# can withhold a conflicting event's title and Zoom host from a requester who
+# is not yet an authorizer for the owner. Defaults to OFF: today the chapter's
+# central Zoom and Google Calendar are visible to anyone who could already see
+# a conflict this way, so there is nothing to protect, and withholding detail
+# only makes the requester's own scheduling harder. Turn this on once the
+# calendars gain real access layers (e.g. a private committee calendar) and a
+# requester without standing on that layer could otherwise read it here.
+REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS = env.bool(
+    "REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS", default=False
+)
 
 AUTH_USER_MODEL = "tools.user"
 
