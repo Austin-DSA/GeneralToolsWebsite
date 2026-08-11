@@ -131,6 +131,9 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
                                     zoomLink = result.zoomLink if result.zoomLink is not None else "",
                                     zoomAccount = result.zoomAccount if result.zoomAccount is not None else "",
                                     zoomRequired = eventInfo.zoomRequired,
+                                    eventType = eventInfo.eventType,
+                                    zoomMeetingId = result.zoomMeetingId,
+                                    gCalEventId = result.gCalEventId,
                                     creator = job.creator,
                                     authorizer = job.creator,
                                     owner = job.owner,
@@ -190,6 +193,11 @@ def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
                                     zoomLink = result.zoomLink if result.zoomLink is not None else "",
                                     zoomAccount = result.zoomAccount if result.zoomAccount is not None else "",
                                     zoomRequired = eventInfo.zoomRequired,
+                                    # eventInfo, not event - this records what was
+                                    # actually published, matching zoomRequired above.
+                                    eventType = eventInfo.eventType,
+                                    zoomMeetingId = result.zoomMeetingId,
+                                    gCalEventId = result.gCalEventId,
                                     creator = event.creator,
                                     authorizer = approver,
                                     owner = event.owner,
@@ -266,6 +274,12 @@ def publishEventJob(jobId):
                 anManageLink="https://actionnetwork.org/events/demo-event/manage",
                 anShareLink="https://actionnetwork.org/events/demo-event",
                 gCalLink="https://calendar.google.com/calendar/u/0/r/eventedit",
+                # Placeholder ids so demo rows are shaped like real ones. They
+                # point at nothing, so the backfill migration and any future edit
+                # path must keep treating demo rows as underivable rather than
+                # trying to act on these.
+                zoomMeetingId="0000000000" if eventInfo.zoomRequired else None,
+                gCalEventId="demoevent0000000000000000",
             )
         else:
             logger.info("PublishEventJob: Attempting to publish event for job %s", jobId)

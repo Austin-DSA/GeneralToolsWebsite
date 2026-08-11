@@ -54,6 +54,12 @@ class EventOwners(models.Model):
 # List of all previously created events
 # All date-times are in UTC
 class PostedEvents(models.Model):
+    # Lifecycle of the published event itself, as opposed to PublishJob.Status
+    # which is the lifecycle of one attempt to change it.
+    class Status:
+        PUBLISHED = 0
+        CANCELLED = 1
+
     title = models.CharField(max_length=500)
     start = models.DateTimeField()
     end = models.DateTimeField()
@@ -80,11 +86,46 @@ class PostedEvents(models.Model):
     zoomAccount = models.CharField(max_length=100)
     zoomRequired = models.BooleanField(default=True)
 
+    # Which AN attendance type this was published as. DelegatedEvents has carried
+    # this since it was added; PostedEvents never did, which meant getEventInfo()
+    # below could not be called at all (EventInfo requires eventType and the call
+    # omitted it - a TypeError waiting for its first caller). Editing an AN event
+    # needs it too: ANAutomator has to re-select the attendance-type dropdown, and
+    # the value is not readable back from anything we stored. Rows published before
+    # this field existed are backfilled to HYBRID, which is the DelegatedEvents
+    # default and the common case, but WILL be wrong for in-person-only events.
+    eventType = models.IntegerField(default=ActionNetworkAutomation.ANTypes.HYBRID)
+
+    # Stable remote identifiers. Until now only the human-facing links were kept,
+    # which is enough to show someone the event but not to update or cancel it.
+    # Nullable rather than blank-string so "we never captured this" stays
+    # distinguishable from "this event genuinely has no Zoom meeting": the
+    # backfill can derive most of these from the links above, but not all of
+    # them (demo-box placeholder rows, zoomRequired=False rows).
+    zoomMeetingId = models.CharField(max_length=64, null=True, blank=True, default=None)
+    gCalEventId = models.CharField(max_length=1024, null=True, blank=True, default=None)
+
+    status = models.IntegerField(default=Status.PUBLISHED)
+    # Null on every row published before edit support existed - honest, and it
+    # reads as "never edited" rather than backdating a change that never happened.
+    updatedAt = models.DateTimeField(auto_now=True, null=True)
+
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, blank=True, null=True, related_name="postedEventCreator")
     authorizer = models.ForeignKey(User, on_delete=models.SET_NULL, blank=True, null=True, related_name="postedEventAuthorizer")
     reason = models.TextField()
 
     owner = models.ForeignKey(EventOwners, on_delete=models.SET_NULL, blank=True, null=True)
+
+    def getStatusAsString(self) -> str:
+        if self.status == PostedEvents.Status.PUBLISHED:
+            return "Published"
+        elif self.status == PostedEvents.Status.CANCELLED:
+            return "Cancelled"
+        else:
+            return f"Unknown {self.status}"
+
+    def isCancelled(self) -> bool:
+        return self.status == PostedEvents.Status.CANCELLED
 
     def getCreatorName(self) -> str:
         if self.creator is None:
@@ -142,6 +183,7 @@ class PostedEvents(models.Model):
                          description=self.description,
                          instructions=self.instructions,
                          country=self.country,
+                         eventType=self.eventType,
                          zoomRequired=self.zoomRequired)
 
 

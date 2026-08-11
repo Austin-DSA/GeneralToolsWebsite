@@ -27,6 +27,7 @@ class Constants:
         START = "start"
         END = "end"
         LINK = "htmlLink"
+        ID = "id"
 
         class Date:
             TIME = "dateTime"
@@ -43,6 +44,10 @@ class Event:
     link: typing.Optional[
         str
     ] = None  # Not writeable so we don't need to serialize to the API just from
+    # Same deal as link - read back from the API, never sent. Needed to update or
+    # delete the event later; the htmlLink alone can only be parsed back into an
+    # id with some effort (see tools/remoteIds.py) so capture it properly here.
+    id: typing.Optional[str] = None
 
     @staticmethod
     def convertDatetimeToDict(date: DateTimeWithAcceptedTimeZone) -> dict:
@@ -75,7 +80,10 @@ class Event:
         link = None
         if Constants.EventKeys.LINK in d:
             link = d[Constants.EventKeys.LINK]
-        return Event(title, start, end, description, location, link)
+        id = None
+        if Constants.EventKeys.ID in d:
+            id = d[Constants.EventKeys.ID]
+        return Event(title, start, end, description, location, link, id)
 
     def toApiDict(self) -> dict:
         d = {
@@ -179,7 +187,9 @@ class GoogleCalendarAPI:
             return result
 
     # https://googleapis.github.io/google-api-python-client/docs/dyn/calendar_v3.events.html#insert
-    def createEvent(self, event: Event) -> str:
+    # Returns (eventId, htmlLink). The id used to be dropped on the floor here,
+    # which is why published events could not be updated or deleted afterwards.
+    def createEvent(self, event: Event) -> typing.Tuple[str | None, str | None]:
         logger.info(
             "GoogleCalendarAPI: Adding Event %s starting at %s",
             event.title,
@@ -196,7 +206,8 @@ class GoogleCalendarAPI:
                 .insert(calendarId=self.config.calendarId, body=body)
                 .execute()
             )
-            return Event.fromApiDict(response).link
+            created = Event.fromApiDict(response)
+            return (created.id, created.link)
 
     # def getCalendars(self):
     #     with googleapiclient.discovery.build(Constants.CALENDAR_SEVRVICE, Constants.CALENDAR_SERVICE_VERSION, credentials=self.delegatedCreds) as service:

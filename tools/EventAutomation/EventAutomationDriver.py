@@ -43,6 +43,12 @@ class Result:
     gCalLink: str | None = None
     zoomLink: str | None = None
     zoomAccount: str | None = None
+    # Stable remote ids, as opposed to the human-facing links above. Needed by
+    # any later update or cancel; see PostedEvents for why links alone are not
+    # enough. AN has no equivalent - the Selenium path never sees an id, and the
+    # manage link is the handle an edit uses instead.
+    zoomMeetingId: str | None = None
+    gCalEventId: str | None = None
 
     # Results if there is a conflict
     conflicts: typing.List[Conflict] = dataclasses.field(default_factory=list)
@@ -170,6 +176,10 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
             )
             result.zoomLink = zoomLink
             result.zoomAccount = zoomAccount.email
+            # createMeeting has always returned the id - it was used for the
+            # cleanup closure below and then dropped, so nothing downstream could
+            # ever update or delete the meeting. Carry it out on the Result.
+            result.zoomMeetingId = str(meetingId)
             def zoomCleanup(zoomApi, id):
                 def f():
                     logger.info("Cleaning up created zoom meeting")
@@ -198,7 +208,7 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
         result.anManageLink = anEventConfirmInfo.manageLink
         result.anShareLink = anEventConfirmInfo.directLink
         # Schedule Google Calendar
-        gCalLink = gCalAPI.createEvent(
+        gCalEventId, gCalLink = gCalAPI.createEvent(
             GoogleCalendarAPI.Event(
                 title=eventInfo.title,
                 start=eventInfo.start,
@@ -208,6 +218,7 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
             )
         )
         result.gCalLink = gCalLink
+        result.gCalEventId = gCalEventId
         result.type = Result.ResultType.PUBLISHED
         return result
 
