@@ -8,6 +8,7 @@ import traceback
 from . import ActionNetworkAutomation
 from . import GoogleCalendarAPI
 from . import ZoomAPI
+from . import eventText
 
 from ..timezones import DateTimeWithAcceptedTimeZone
 
@@ -199,7 +200,7 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
                 zip=eventInfo.zip,
                 description=eventInfo.description,
                 country=eventInfo.country,
-                insturctions=f"Zoom: {result.zoomLink} \n\n {eventInfo.instructions}" if eventInfo.zoomRequired else eventInfo.instructions,
+                insturctions=eventText.composeInstructions(eventInfo.instructions, result.zoomLink, eventInfo.zoomRequired),
                 zoomLink= result.zoomLink if eventInfo.zoomRequired else None,
                 anEventType=eventInfo.eventType
             ),
@@ -213,7 +214,7 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
                 title=eventInfo.title,
                 start=eventInfo.start,
                 end=eventInfo.end,
-                description=f'RSVP: <a href="{anEventConfirmInfo.directLink}">{anEventConfirmInfo.directLink}</a> \n\n {eventInfo.description}',
+                description=eventText.composeDescription(eventInfo.description, anEventConfirmInfo.directLink),
                 location=f"{eventInfo.streetAddress}, {eventInfo.city}, {eventInfo.state} {eventInfo.zip}",
             )
         )
