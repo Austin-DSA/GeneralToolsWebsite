@@ -23,10 +23,56 @@ from .timezones import DateTimeWithAcceptedTimeZone
 EVENT_LEAD_ROLE_GROUP = "Event Leads"
 EVENT_LEAD_PERMISSIONS = (
     permissions.PUBLISH_EVENT,
+    permissions.EDIT_EVENT,
+    permissions.CANCEL_EVENT,
     permissions.VIEW_PUBLISHED_EVENTS,
     permissions.VIEW_DELEGATED_EVENTS,
     permissions.APPROVE_DELEGATED_EVENT,
 )
+
+
+def syncEventLeadGroupPermissions() -> "Group | None":
+    """Idempotently reconcile the Event Leads role group's permissions
+    against EVENT_LEAD_PERMISSIONS.
+
+    Two known traps motivate this (Full CRUD on Events plan §4.6):
+
+    1. `_grantEventLeadRole` below only seeds the group's permission bundle
+       the FIRST time the group is created (`if created:`). A brand new
+       install gets every current EVENT_LEAD_PERMISSIONS entry for free the
+       first time someone is granted an owner via grantTo(). But in prod the
+       group already exists from before editEvent/cancelEvent were added, so
+       those new permissions would otherwise never reach it - only a
+       superuser could use the edit/cancel feature.
+    2. A data migration that grants a new permission to a group silently
+       no-ops, because `post_migrate` creates the Permission rows only AFTER
+       all migrations finish. So this is NOT a data migration - it is called
+       from a `post_migrate` hook (tools/apps.py) instead, which runs after
+       the Permission rows already exist, plus from the
+       `sync_event_lead_group` management command for an explicit/manual run.
+
+    Deliberately a RECONCILE, not a create-if-missing: if the group doesn't
+    exist yet there is nothing to reconcile (a fresh grantTo() call creates it
+    with the full current permission set via `_grantEventLeadRole`), and
+    unconditionally pre-creating "Event Leads" here would make it appear
+    before anyone has ever granted it - which some tests (e.g. the
+    Group.objects.count() assertions in test_manage_groups.py) don't expect
+    and shouldn't have to.
+
+    Additive only (`.add()`, never `.set()`): this only ever grants the
+    permissions EVENT_LEAD_PERMISSIONS names, never removes anything an admin
+    may have added to the group by hand. Safe to call repeatedly - a second
+    call is a no-op.
+    """
+    roleGroup = Group.objects.filter(name=EVENT_LEAD_ROLE_GROUP).first()
+    if roleGroup is None:
+        return None
+    wanted = Permission.objects.filter(
+        codename__in=[name.split(".")[1] for name in EVENT_LEAD_PERMISSIONS],
+        content_type__app_label="tools",
+    )
+    roleGroup.permissions.add(*wanted)
+    return roleGroup
 
 
 class User(AbstractUser):
@@ -328,6 +374,12 @@ class PublishJob(models.Model):
     class Kind:
         DIRECT = 0
         DELEGATED = 1
+        # Full CRUD on Events plan §5.2: generalize PublishJob rather than
+        # build a parallel model. Phase 2 (job machinery) only - the AN
+        # Selenium update/cancel driver calls these kinds need are Phase 4,
+        # blocked on spikes S2/S3 (see EventAutomation/CLAUDE.md and the plan).
+        UPDATE = 2
+        CANCEL = 3
 
     # Schema version stamped into every payload; publishEventJob refuses any
     # other version so a future schema change fails loudly instead of
@@ -336,7 +388,15 @@ class PublishJob(models.Model):
     # literal local WALL time (naive ISO), with the zone carried in "timezone"
     # and reapplied on rehydrate. Any v1 job still queued is rejected rather
     # than misread.
+    #
+    # DIRECT/DELEGATED (publish) only. UPDATE and CANCEL get their OWN version
+    # counters below (plan §5.2) - do NOT bump this one for their sake. The
+    # worker hard-rejects a mismatched version, so a blanket bump here would
+    # strand any publish job already queued at deploy time for zero benefit to
+    # kinds that don't share this payload shape's history.
     PAYLOAD_VERSION = 2
+    UPDATE_PAYLOAD_VERSION = 1
+    CANCEL_PAYLOAD_VERSION = 1
 
     kind = models.IntegerField()
     status = models.IntegerField(default=Status.PENDING)
@@ -347,6 +407,33 @@ class PublishJob(models.Model):
     # timezone, mirroring the localize-then-strip the views used to do inline.
     conflicts = models.JSONField(default=list, blank=True)
     errorMessage = models.TextField(blank=True)
+
+    # --- Per-system outcomes (plan §4.3) ------------------------------------
+    #
+    # An UPDATE touches three remote systems with no transaction across them,
+    # and - unlike publish's Zoom -> AN -> gCal ordering - no ordering that
+    # buys near-atomicity. Any one system can half-apply independently of the
+    # others, so each gets its own PENDING/OK/FAILED/SKIPPED + error string.
+    #
+    # Represented as JSON (like `conflicts` above), not as 3 x (status, error)
+    # column pairs: the shape is a small, uniform, read-mostly blob that only
+    # the status page consumes to render three badges, and JSON keeps adding
+    # or removing a system a data change here instead of another migration -
+    # consistent with how `conflicts` and `payload` are already handled on
+    # this same model. A real column would earn its place if this needed to
+    # be queried/filtered in bulk, which it doesn't.
+    SYSTEM_ACTION_NETWORK = "actionNetwork"
+    SYSTEM_ZOOM = "zoom"
+    SYSTEM_GOOGLE_CALENDAR = "googleCalendar"
+    SYSTEMS = (SYSTEM_ACTION_NETWORK, SYSTEM_ZOOM, SYSTEM_GOOGLE_CALENDAR)
+
+    class SystemOutcomeStatus:
+        PENDING = "PENDING"
+        OK = "OK"
+        FAILED = "FAILED"
+        SKIPPED = "SKIPPED"
+
+    systemOutcomes = models.JSONField(default=dict, blank=True)
 
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, blank=True, null=True, related_name="publishJobsCreated")
     owner = models.ForeignKey(EventOwners, on_delete=models.SET_NULL, blank=True, null=True, related_name="publishJobs")
@@ -378,14 +465,44 @@ class PublishJob(models.Model):
             return "Direct"
         elif self.kind == PublishJob.Kind.DELEGATED:
             return "Delegated"
+        elif self.kind == PublishJob.Kind.UPDATE:
+            return "Update"
+        elif self.kind == PublishJob.Kind.CANCEL:
+            return "Cancel"
         else:
             return f"Unknown {self.kind}"
+
+    @staticmethod
+    def expectedPayloadVersion(kind: int) -> int:
+        """Which PAYLOAD_VERSION constant a given kind's payload must match.
+        Kept as one lookup so the worker's version check (tasks.py) and any
+        future payload builder read from the same source of truth (plan §5.2 -
+        each kind gets its own version counter, not one shared one)."""
+        if kind == PublishJob.Kind.UPDATE:
+            return PublishJob.UPDATE_PAYLOAD_VERSION
+        elif kind == PublishJob.Kind.CANCEL:
+            return PublishJob.CANCEL_PAYLOAD_VERSION
+        return PublishJob.PAYLOAD_VERSION
 
     def isTerminal(self) -> bool:
         return self.status in PublishJob.TERMINAL_STATUSES
 
     def getStatusUrl(self) -> str:
         return reverse("publish-status", kwargs={"jobId": self.id})
+
+    def getSystemOutcome(self, system: str) -> dict:
+        """The recorded outcome for one system, defaulting to PENDING/no-error
+        for a system nothing has written yet (e.g. a job that hasn't run)."""
+        return (self.systemOutcomes or {}).get(
+            system, {"status": PublishJob.SystemOutcomeStatus.PENDING, "error": ""}
+        )
+
+    def setSystemOutcome(self, system: str, status: str, error: str = "") -> None:
+        """Record one system's outcome. Does not save() - callers batch their
+        writes and save once, same as every other field on this model."""
+        outcomes = dict(self.systemOutcomes or {})
+        outcomes[system] = {"status": status, "error": error}
+        self.systemOutcomes = outcomes
 
     def getResultContext(self) -> dict:
         """The template context for this job's terminal status - a thin,
@@ -395,13 +512,20 @@ class PublishJob(models.Model):
         shapes the data those existing templates already expect."""
         if self.status == PublishJob.Status.PUBLISHED:
             event = self.postedEvent
-            return {
+            context = {
                 "anShareLink": event.anShareLink if event else "",
                 "anManageLink": event.anManageLink if event else "",
                 "gCalLink": event.gCalLink if event else "",
                 "zoomLink": event.zoomLink if event else "",
                 "zoomAccount": event.zoomAccount if event else "",
             }
+            if self.kind in (PublishJob.Kind.UPDATE, PublishJob.Kind.CANCEL):
+                # The three-badge, per-system view (plan §4.3) - only
+                # meaningful for the kinds that can partially apply.
+                context["systemOutcomes"] = {
+                    system: self.getSystemOutcome(system) for system in PublishJob.SYSTEMS
+                }
+            return context
         if self.status in (PublishJob.Status.CONFLICT, PublishJob.Status.UNRESOLVEABLE):
             return {"conflicts": [
                 {

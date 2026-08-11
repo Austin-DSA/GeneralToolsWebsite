@@ -22,6 +22,7 @@ from huey.contrib.djhuey import db_periodic_task, db_task
 
 import settings
 
+from . import permissions
 from .EmailApi import EmailApi
 from .EventAutomation import EventAutomationDriver
 from .SecretManager import SecretManager
@@ -228,9 +229,213 @@ def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
         logger.exception(err)
 
 
-# retries=0 is load-bearing: Action Network has no delete API, so a retry
-# after a partial run can double-publish an event nobody can programmatically
-# remove. Failures land in the job row for a human to triage instead.
+def _userCanActOnPostedEvent(user, postedEvent, requiredPerm: str) -> bool:
+    """The two-layer check for acting on an already-published event: a Django
+    permission gates the ACTION, EventOwners.authorizers gates WHICH event.
+
+    Plus the requester-edit rule (Full CRUD on Events plan §4.6, decided): the
+    original delegated requester may act on their own event even without
+    being an owner authorizer. For a delegated event, PostedEvents.creator is
+    already the requester and .authorizer the approver
+    (tasks._finishDelegatedPublish) - no new FK needed.
+
+    Applied identically to UPDATE (editEvent) and CANCEL (cancelEvent): the
+    plan states this rule for "a delegated event" generically and does not
+    carve cancel out, so until told otherwise this treats them the same.
+    """
+    if postedEvent is None:
+        return False
+    if not user.has_perm(requiredPerm):
+        return False
+    if postedEvent.creator_id == user.id:
+        return True
+    if postedEvent.owner is None:
+        return False
+    return postedEvent.owner.authorizers.filter(id=user.id).exists()
+
+
+def _revalidateJobAuthorization(job: PublishJob) -> bool:
+    """Defense-in-depth re-check of authorization at RUN time, not just at
+    enqueue time.
+
+    UPDATE and CANCEL jobs are gated by editEvent/cancelEvent plus
+    _userCanActOnPostedEvent, never by PUBLISH_EVENT - that was the trap this
+    function exists to close (a non-DELEGATED, non-DIRECT kind falling
+    through to the wrong permission).
+
+    DELEGATED and DIRECT branches are included here for completeness (and so
+    this function is ready to be wired in for them later), but publishEventJob
+    below deliberately does NOT call this for those two kinds yet: they
+    already have a synchronous, freshly-checked authorization gate in
+    eventViews.py at enqueue time, and retrofitting a second, stricter check
+    into the worker itself is a behavior change to well-tested, pinned code
+    this task does not touch (see tools/tests/test_publish_task.py, which
+    creates DIRECT/DELEGATED jobs for creators with no owner-authorizer
+    relationship at all). Only the new UPDATE/CANCEL code paths - which have
+    no eventViews.py enqueue-time check yet (that's Phase 5 UI) - call this.
+    """
+    creator = job.creator
+    if creator is None:
+        return False
+    if job.kind == PublishJob.Kind.UPDATE:
+        return _userCanActOnPostedEvent(creator, job.postedEvent, permissions.EDIT_EVENT)
+    if job.kind == PublishJob.Kind.CANCEL:
+        return _userCanActOnPostedEvent(creator, job.postedEvent, permissions.CANCEL_EVENT)
+    if job.kind == PublishJob.Kind.DELEGATED:
+        return (
+            creator.has_perm(permissions.APPROVE_DELEGATED_EVENT)
+            and job.owner is not None
+            and job.owner.authorizers.filter(id=creator.id).exists()
+        )
+    # DIRECT (and any future kind that isn't one of the above) falls through
+    # to the plain publish check.
+    return (
+        creator.has_perm(permissions.PUBLISH_EVENT)
+        and job.owner is not None
+        and job.owner.authorizers.filter(id=creator.id).exists()
+    )
+
+
+def _finishUpdate(job: PublishJob, event: PostedEvents, eventInfo) -> None:
+    """Mutate the existing PostedEvents row for a successful UPDATE.
+
+    Unlike _finishDirectPublish/_finishDelegatedPublish, this never creates a
+    new row - the whole point of an edit. Pure Django, so it is fully
+    testable ahead of the Phase 4 driver call (AN Selenium update) that will
+    eventually precede it. NOT handled here (both Phase 4, per the plan): the
+    §4.1 recomposition of the AN/gCal text wrappers around the raw fields
+    below, and the §4.4b Zoom-account-move / join-link-change cascade.
+
+    Deliberately does NOT touch eventType or zoomRequired, even though
+    eventInfo (rehydrated from the same EventInfo-shaped payload publish
+    uses) carries both: plan §4.4 puts them out of v1 scope on purpose -
+    changing either is a create/delete wearing an edit's clothing (switching
+    to hybrid means minting a Zoom meeting that never existed; switching away
+    means deleting one and stripping the link from AN/gCal). Leaving the
+    stored value alone here is what keeps that decision enforced once a real
+    edit form exists, even though this payload shape happens to carry the
+    fields.
+    """
+    event.title = eventInfo.title
+    event.start = eventInfo.start.utc()
+    event.end = eventInfo.end.utc()
+    event.timezone = job.payload["timezone"]
+    event.locationName = eventInfo.locationName
+    event.streetAddress = eventInfo.streetAddress
+    event.city = eventInfo.city
+    event.state = eventInfo.state
+    event.zip = eventInfo.zip
+    event.country = eventInfo.country
+    event.description = eventInfo.description
+    event.instructions = eventInfo.instructions
+    # save() bumps updatedAt (auto_now=True) - the honest "last edited" stamp
+    # the detail page (Phase 5) will show.
+    event.save()
+    job.postedEvent = event
+
+
+def _finishCancel(job: PublishJob, event: PostedEvents) -> None:
+    """Mutate the existing PostedEvents row for a successful CANCEL: flip
+    status and let save() bump updatedAt. Cancel is not an edit - every other
+    field is left exactly as it was."""
+    event.status = PostedEvents.Status.CANCELLED
+    event.save()
+    job.postedEvent = event
+
+
+def _finishDemoEditOrCancel(job: PublishJob, payload: dict) -> None:
+    """DEMO_MODE stub for UPDATE/CANCEL, mirroring the PUBLISHED stub in
+    publishEventJob below: mutate the existing PostedEvents row so the status
+    page can walk the full happy path without touching Zoom/AN/gCal. Given
+    Phase 4 (the real AN Selenium update/cancel work) is blocked on spikes,
+    this demo path is - for now - the only path that runs either kind
+    end-to-end; that is fine and correct, not a shortcut.
+
+    Records every system OK, except Zoom is SKIPPED when the event doesn't
+    require it - there is nothing to partially fail on the demo box, so
+    PENDING/FAILED never appear here.
+    """
+    event = job.postedEvent
+    if event is None:
+        raise Exception(
+            f"PublishEventJob: {job.getKindAsString()} job has no postedEvent to mutate"
+        )
+
+    for system in PublishJob.SYSTEMS:
+        skipZoom = system == PublishJob.SYSTEM_ZOOM and not event.zoomRequired
+        job.setSystemOutcome(
+            system,
+            PublishJob.SystemOutcomeStatus.SKIPPED if skipZoom else PublishJob.SystemOutcomeStatus.OK,
+        )
+
+    if job.kind == PublishJob.Kind.CANCEL:
+        _finishCancel(job, event)
+    else:
+        eventInfo = _rehydrateEventInfo(payload)
+        _finishUpdate(job, event, eventInfo)
+
+
+def _runEditOrCancel(job: PublishJob, payload: dict) -> None:
+    """Run one UPDATE or CANCEL job. Sets job.status directly rather than
+    returning a Result - there is no EventAutomationDriver function for either
+    kind yet (that's Phase 4), so there is no Result to translate.
+    """
+    if not _revalidateJobAuthorization(job):
+        logger.error(
+            "PublishEventJob: Job %s (%s) failed authorization re-check at run time",
+            job.id, job.getKindAsString(),
+        )
+        job.status = PublishJob.Status.FAILED
+        job.errorMessage = (
+            "Authorization check failed: you no longer have permission to "
+            "perform this action on this event."
+        )
+        return
+
+    if settings.DEMO_MODE:
+        # See the PUBLISHED branch below for why DEMO_MODE is handled inside
+        # the task rather than by not enqueueing at all - same reasoning
+        # applies here, and matters MORE for these two kinds: without this
+        # stub, an UPDATE or CANCEL job on the demo box would attempt real
+        # Selenium against the real Action Network, exactly the bug the
+        # original publish stub was added to prevent.
+        logger.info(
+            "PublishEventJob: DEMO_MODE is on for %s job %s, returning a stubbed "
+            "result without touching AN/Zoom/gCal", job.getKindAsString(), job.id,
+        )
+        time.sleep(2)
+        _finishDemoEditOrCancel(job, payload)
+        job.status = PublishJob.Status.PUBLISHED
+        return
+
+    # Phase 4 (the AN Selenium update/cancel page objects) is blocked on
+    # spikes S2/S3, which need a human driving the real AN UI - see the Echo
+    # "Full CRUD on Events" plan §6 Phase 4 and EventAutomation/CLAUDE.md.
+    # There is no updateEvent/cancelEvent function on EventAutomationDriver to
+    # call yet, and inventing one here would be exactly the fake stub this
+    # task was told not to build. Stop cleanly and honestly instead: a real,
+    # non-demo UPDATE/CANCEL job fails loudly with a traceback that names the
+    # blocking phase, rather than silently doing nothing or doing something
+    # invented.
+    raise NotImplementedError(
+        f"PublishEventJob: real {job.getKindAsString()} publishing is not "
+        "implemented yet - blocked on Phase 4 (AN Selenium update/cancel page "
+        "objects) of the Echo 'Full CRUD on Events' plan."
+    )
+
+
+# retries=0 is load-bearing for every kind, but the REASON differs by kind:
+# - PUBLISH (DIRECT/DELEGATED): Action Network has no delete API, so a retry
+#   after a partial run can double-publish an event nobody can
+#   programmatically remove.
+# - UPDATE/CANCEL: the risk isn't double-publish (edits are largely
+#   idempotent - re-running one should converge, not duplicate anything), it's
+#   the single Chrome session (one Huey worker on purpose, so Selenium runs
+#   are serialized) and the per-system retry this plan calls for (§4.3) being
+#   a deliberate, human-triggered re-run of ONE failed system, not an
+#   automatic Huey retry of the whole job.
+# Either way: failures land in the job row for a human to triage instead of
+# Huey silently retrying.
 @db_task(retries=0)
 def publishEventJob(jobId):
     """Run one PublishJob end to end: rehydrate the EventInfo, publish through
@@ -247,12 +452,23 @@ def publishEventJob(jobId):
     try:
         payload = job.payload
         # Refuse a schema we don't understand - failing loudly here beats
-        # publishing garbage from a payload written by different code.
-        if payload.get("payloadVersion") != PublishJob.PAYLOAD_VERSION:
+        # publishing garbage from a payload written by different code. Each
+        # kind is checked against its OWN version counter (plan §5.2) via
+        # expectedPayloadVersion - UPDATE/CANCEL don't share DIRECT/DELEGATED's
+        # PAYLOAD_VERSION history.
+        expectedVersion = PublishJob.expectedPayloadVersion(job.kind)
+        if payload.get("payloadVersion") != expectedVersion:
             raise Exception(
                 f"PublishEventJob: Unsupported payload version {payload.get('payloadVersion')!r} "
-                f"(expected {PublishJob.PAYLOAD_VERSION})"
+                f"(expected {expectedVersion})"
             )
+
+        if job.kind in (PublishJob.Kind.UPDATE, PublishJob.Kind.CANCEL):
+            _runEditOrCancel(job, payload)
+            job.finishedAt = datetime.datetime.now(datetime.UTC)
+            job.save()
+            return
+
         eventInfo = _rehydrateEventInfo(payload)
 
         if settings.DEMO_MODE:
