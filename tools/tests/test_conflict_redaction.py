@@ -1,14 +1,19 @@
-"""The delegated-request conflict page must not leak the chapter's calendars.
+"""The delegated-request conflict page CAN withhold chapter-calendar detail from
+a requester who is not an authorizer, gated by
+settings.REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS (default off).
 
 new_delegated_event is gated on requestDelegatedEvent alone - no owner-authorizer
 membership - and it runs a full publishEvent dry run synchronously, before the
 request row exists and before any approval. That dry run queries the central Zoom
 and Google Calendar under service credentials, so it can see every event on them.
 
-Rendering those conflicts verbatim handed the requester the titles of unrelated
-meetings plus the host's Zoom account, for any time window they chose to submit.
-The times stay (that is what makes a conflict actionable); the titles and host
-accounts are redacted for anyone who is not an authorizer for the owner.
+Today those calendars are visible to anyone who could reach this view anyway, so
+the setting defaults off and every requester sees full conflict detail - that is
+what DelegatedRequestConflictDetailDefaultTests below covers. The redaction
+machinery stays in place for when a calendar gains a real access layer (e.g. a
+private committee calendar); DelegatedRequestConflictRedactionTests covers that
+path with the setting turned on. The times are kept either way - that is what
+makes a conflict actionable.
 
 External services never run here: publishEvent is patched at its eventViews
 binding, so the "conflict" is entirely synthetic.
@@ -16,7 +21,7 @@ binding, so the "conflict" is entirely synthetic.
 import datetime
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from tools.eventViews import REDACTED_CONFLICT_TITLE
@@ -59,6 +64,7 @@ def conflictResult(resultType, conflicts):
 
 
 @fastHashing
+@override_settings(REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS=True)
 class DelegatedRequestConflictRedactionTests(LoginClientMixin, TestCase):
     def setUp(self):
         self.requester = UserFactory.make("requester", perms=("requestDelegatedEvent",))
@@ -136,3 +142,40 @@ class DelegatedRequestConflictRedactionTests(LoginClientMixin, TestCase):
         self.assertNotIn(SECRET_ZOOM_HOST, body)
         self.assertNotIn(SECRET_GCAL_TITLE, body)
         self.assertEqual(body.count(REDACTED_CONFLICT_TITLE), 2)
+
+
+@fastHashing
+class DelegatedRequestConflictDetailDefaultTests(LoginClientMixin, TestCase):
+    """settings.REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS defaults to False, so
+    a plain requester sees full conflict detail without needing override_settings.
+
+    This is the setting's real production behavior: the calendars it would
+    otherwise protect are visible to anyone who could reach this view anyway, so
+    withholding detail here would only make the requester's own scheduling
+    harder for no protective benefit.
+    """
+    def setUp(self):
+        self.requester = UserFactory.make("requester", perms=("requestDelegatedEvent",))
+        other = UserFactory.make("authorizer", perms=("requestDelegatedEvent",))
+        # A healthy owner (the form's owner field requires at least one
+        # authorizer, see forms.py's _activeOwnerQueryset) that self.requester
+        # is NOT an authorizer for, so a redaction bug can't hide behind
+        # "the viewer happened to be exempt anyway".
+        self.owner = makeOwner("Education Committee", isPermanent=True, authorizers=[other])
+
+    def postRequest(self, resultType, conflicts):
+        with patch("tools.eventViews.EventAutomationDriver.publishEvent",
+                   return_value=conflictResult(resultType, conflicts)), \
+             patch("tools.eventViews.EmailApi.sendEmailFromWebsiteAccount"):
+            return self.client.post(reverse("new-delegated-event"), eventFormData(self.owner.name))
+
+    def test_requester_sees_full_conflict_detail_by_default(self):
+        self.loginAs(self.requester)
+        resp = self.postRequest(
+            EventAutomationDriver.Result.ResultType.UNRESOLVEABLE_CONFLICT, [zoomConflict()],
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn(SECRET_ZOOM_TITLE, body)
+        self.assertIn(SECRET_ZOOM_HOST, body)
+        self.assertNotIn(REDACTED_CONFLICT_TITLE, body)

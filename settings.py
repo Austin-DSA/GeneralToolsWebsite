@@ -124,6 +124,18 @@ SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=0)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False)
 SECURE_HSTS_PRELOAD = env.bool("SECURE_HSTS_PRELOAD", default=False)
 
+# The delegated-request conflict page (tools/eventViews.py:_redactConflictsFor)
+# can withhold a conflicting event's title and Zoom host from a requester who
+# is not yet an authorizer for the owner. Defaults to OFF: today the chapter's
+# central Zoom and Google Calendar are visible to anyone who could already see
+# a conflict this way, so there is nothing to protect, and withholding detail
+# only makes the requester's own scheduling harder. Turn this on once the
+# calendars gain real access layers (e.g. a private committee calendar) and a
+# requester without standing on that layer could otherwise read it here.
+REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS = env.bool(
+    "REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS", default=False
+)
+
 AUTH_USER_MODEL = "tools.user"
 
 # Without this a direct login (no ?next=) bounces to Django's default

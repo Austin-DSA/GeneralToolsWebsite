@@ -3,6 +3,7 @@ import logging
 import dataclasses
 import pytz
 
+from django.conf import settings
 from django.shortcuts import render, redirect, get_object_or_404
 from django.http import HttpResponseForbidden, HttpResponseBadRequest, JsonResponse
 from django.contrib.auth.decorators import permission_required, login_required
@@ -98,19 +99,26 @@ REDACTED_CONFLICT_TITLE = "Another scheduled event"
 
 def _redactConflictsFor(user, owner, conflicts):
     """Strip third-party event titles and Zoom host accounts for a viewer who is
-    not an authorizer for `owner`.
+    not an authorizer for `owner`, if settings.REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS
+    is on.
 
     A conflict check runs against the chapter's central Zoom and Google Calendar
-    under service credentials, so it can see everything on them. The requester
-    needs to know a slot is taken and when it frees up - that is the actionable
-    part, and start/end are kept. The event's TITLE and the host's Zoom account
-    are not: they are the contents of other people's calendars, and holding
-    requestDelegatedEvent is not a claim to read those.
+    under service credentials, so it can see everything on them. Today those
+    calendars are visible to anyone who could reach this view anyway, so the
+    setting defaults off and this returns every conflict untouched.
 
-    Authorizers for the owner are exempt: they already reach the same detail
-    through the approve flow, so redacting there would only remove information
-    they are entitled to.
+    If a future calendar gains a real access layer (e.g. a private committee
+    calendar), turn the setting on: the requester still needs to know a slot is
+    taken and when it frees up - that is the actionable part, and start/end stay
+    even when redacting. Only the event's TITLE and the host's Zoom account are
+    withheld, and only from a viewer with no standing to read that layer.
+
+    Authorizers for the owner are always exempt: they already reach the same
+    detail through the approve flow, so redacting there would only remove
+    information they are entitled to.
     """
+    if not settings.REDACT_CONFLICT_DETAIL_FOR_NON_AUTHORIZERS:
+        return conflicts
     if user in owner.authorizers.all():
         return conflicts
     return [
