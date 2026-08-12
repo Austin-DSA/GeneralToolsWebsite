@@ -48,9 +48,12 @@
 }
 /* Static stand-in for a locked field with no real control to disable (owner
    is deleted from the form entirely, not just disabled - see EditEventForm).
-   Matches the disabled look above so the two read as one category. */
+   Matches the disabled look above so the two read as one category - including
+   the cursor, which a <span> does not get from :disabled the way a real
+   control does, so it has to be stated here or hovering the owner row feels
+   editable even though it looks locked. */
 .form-field-static {
-  @apply block w-full max-w-xl rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 text-secondary;
+  @apply block w-full max-w-xl rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 text-secondary cursor-not-allowed;
 }
 .form-errors {
   @apply text-danger text-sm;
@@ -61,6 +64,43 @@
 .form-help {
   @apply text-sm text-secondary pt-1 max-w-xl;
 }
+/* Two inputs answering ONE question, side by side (the event form's duration
+   hours + minutes). The group heading is a <span>, not a <label>, because it
+   belongs to no single input - so it needs the label look applied by hand. */
+.form-row-heading {
+  @apply block text-sm font-medium text-secondary pb-1;
+}
+.field-pair {
+  @apply flex flex-wrap items-center gap-3 max-w-xl;
+}
+.field-pair-item {
+  /* basis, not a fixed width: the pair sits side by side on a normal form and
+     wraps to two lines on a narrow phone rather than squeezing a number input
+     down to something unusable. */
+  @apply flex items-center gap-2 flex-1;
+  flex-basis: 9rem;
+}
+/* Overrides .form-field's max-w-xl, which would otherwise let the first input
+   claim the whole row and push the second onto its own line. */
+.field-pair-item .form-field {
+  @apply flex-1 min-w-0 max-w-none;
+}
+/* Scoped to .form-row deliberately, for specificity: these are <label>
+   elements, so the bare `.field-pair-unit` (0,1,0) would LOSE to
+   `.form-row label` (0,1,1); `.form-row .field-pair-unit` is 0,2,0 and wins.
+   What that win is actually worth is pb-0 and font-weight 400 - a unit suffix
+   sitting AFTER its input must not carry the 4px bottom padding or the medium
+   weight that a heading ABOVE an input wants, or "hours" sits low and reads as
+   bold as the group heading.
+   Note it is NOT worth a display override, tempting as that looks: these are
+   children of a flex container, so their display is blockified whatever we ask
+   for. Setting `inline` here would be inert, and believing it does something
+   would send the next person hunting the wrong rule when a row breaks. */
+.form-row .field-pair-unit {
+  @apply text-sm text-secondary pb-0 flex-none;
+  font-weight: 400;
+}
+
 /* Checkbox rows: box and label on one line, help text underneath.
    Declared after .form-row so its label rule wins on equal specificity. */
 .form-row-checkbox label {

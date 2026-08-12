@@ -12,7 +12,10 @@ import datetime
 import pytz
 from django.test import TestCase
 
-from tools.timezones import DateTimeWithAcceptedTimeZone
+from tools import utils
+from tools.EventAutomation.ActionNetworkAutomation import TimeZone
+from tools.forms import NewEventForm
+from tools.timezones import CHAPTER_ACCEPTED_ZONE, DateTimeWithAcceptedTimeZone, TZ_TO_AN_TZ
 
 
 CHICAGO = pytz.timezone("America/Chicago")
@@ -86,3 +89,73 @@ class IntegrationContractTests(TestCase):
         winter = self._localized(WINTER)
         self.assertEqual(summer.tzinfo.tzname(summer), "CDT")
         self.assertEqual(winter.tzinfo.tzname(winter), "CST")
+
+
+# The exact option strings Action Network renders in its event timezone
+# <select>. Copied from the live AN form; ANAutomator picks one by substring
+# match rather than by value, so these are the contract.
+AN_TIMEZONE_OPTIONS = [
+    "(GMT-06:00) Central Time (US & Canada)",
+    "(GMT-05:00) Eastern Time (US & Canada)",
+    "(GMT-07:00) Mountain Time (US & Canada)",
+    "(GMT-07:00) Pacific Time (US & Canada)",
+]
+
+
+class ActionNetworkTimeZoneSelectionTests(TestCase):
+    """Which timezones the Selenium publish can actually drive on AN.
+
+    The event form no longer ASKS for a zone - every new event is published in
+    CHAPTER_ACCEPTED_ZONE - but all four remain reachable and must keep
+    working: an existing row can be stored in any of them, and an edit
+    republishes it in the zone it already has (EditEventForm.eventZoneName).
+    So this is still four zones' worth of coverage, not one.
+    """
+
+    def test_each_offered_zone_matches_exactly_one_an_option(self):
+        """Ambiguity here would be silent - createEvent takes the FIRST match,
+        so a zone matching two options would publish at a plausible wrong time.
+        Note Mountain and Pacific share a GMT offset in this sample, which is
+        why the matcher tests the name as well as the offset."""
+        for zoneName, offset in [
+            ("US/Central", "06"), ("US/Eastern", "05"),
+            ("US/Mountain", "07"), ("US/Pacific", "07"),
+        ]:
+            with self.subTest(zone=zoneName):
+                timezone = TimeZone(timezone=zoneName, hourOffsetStr=offset)
+                matched = [o for o in AN_TIMEZONE_OPTIONS if timezone.matches(o)]
+                self.assertEqual(len(matched), 1, matched)
+                self.assertIn(TZ_TO_AN_TZ[zoneName], matched[0])
+
+    def test_the_form_no_longer_asks_for_a_zone(self):
+        """Removing the input is the whole point; a reinstated field would
+        need the ChoiceField.initial care documented below all over again."""
+        self.assertNotIn("timezone", NewEventForm.base_fields)
+
+    def test_the_chapter_zone_is_drivable_on_action_network(self):
+        """CHAPTER_ACCEPTED_ZONE is what every new event now publishes in, so
+        it has to be a key TZ_TO_AN_TZ can resolve. Spelling it
+        "America/Chicago" - the trap utils.CHAPTER_TIMEZONE sits in - would
+        KeyError mid-publish, after the Zoom meeting already existed."""
+        self.assertIn(CHAPTER_ACCEPTED_ZONE, TZ_TO_AN_TZ)
+        timezone = TimeZone(timezone=CHAPTER_ACCEPTED_ZONE, hourOffsetStr="06")
+        matched = [o for o in AN_TIMEZONE_OPTIONS if timezone.matches(o)]
+        self.assertEqual(len(matched), 1, matched)
+
+    def test_the_chapter_zone_is_not_the_iana_constant(self):
+        """utils.CHAPTER_TIMEZONE and timezones.CHAPTER_ACCEPTED_ZONE name the
+        same real zone and are NOT interchangeable in code. Collapsing them is
+        the mistake this pair exists to make visible."""
+        self.assertEqual(CHAPTER_ACCEPTED_ZONE, "US/Central")
+        self.assertEqual(utils.CHAPTER_TIMEZONE, "America/Chicago")
+        self.assertNotIn(utils.CHAPTER_TIMEZONE, TZ_TO_AN_TZ)
+
+    def test_the_iana_spelling_is_not_drivable_and_fails_loudly(self):
+        """"America/Chicago" and "US/Central" are the same zone under two
+        names, but TZ_TO_AN_TZ is keyed only on the alias. Pinned as a KeyError
+        rather than fixed: the guards that keep such rows away from Selenium
+        (the form's ChoiceField, and acceptedZoneFor on the edit path) are the
+        real protection, and a silent fallback here would hide their removal."""
+        timezone = TimeZone(timezone="America/Chicago", hourOffsetStr="05")
+        with self.assertRaises(KeyError):
+            timezone.matches(AN_TIMEZONE_OPTIONS[0])

@@ -46,6 +46,26 @@ TZ_TO_ZOOM_TZ = {
     'US/Pacific' : "America/Los_Angeles"
 }
 
+# The zone every NEW event is published in. The event form no longer asks -
+# the chapter is in Austin, and the four-way picker only ever produced the
+# wrong answer by accident.
+#
+# This is NOT utils.CHAPTER_TIMEZONE, which is the IANA spelling
+# ("America/Chicago") used to reason about the chapter's own clock. This one
+# has to be an accepted ALIAS, because it is handed to
+# DateTimeWithAcceptedTimeZone and ends up in TZ_TO_AN_TZ[zoneName] /
+# TZ_TO_ZOOM_TZ[zoneName], both of which KeyError on the IANA name. The two
+# constants name the same real zone and are not interchangeable in code.
+#
+# Dropping the picker does NOT make the zone dead weight: Zoom and Google
+# Calendar are both sent an explicit zone on every publish, and Action Network
+# is sent one for Hybrid and Virtual events. Only the question to the user went
+# away. Editing an existing event still reuses that event's stored zone rather
+# than forcing it here, so a row published in another zone keeps it.
+CHAPTER_ACCEPTED_ZONE = 'US/Central'
+assert CHAPTER_ACCEPTED_ZONE in TZ_TO_AN_TZ, "chapter zone must be an accepted alias"
+assert CHAPTER_ACCEPTED_ZONE in TZ_TO_ZOOM_TZ, "chapter zone must have a Zoom mapping"
+
 class DateTimeWithAcceptedTimeZone:
     """A literal wall time plus the accepted IANA zone it is read in.
 

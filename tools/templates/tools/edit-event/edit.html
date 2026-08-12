@@ -48,7 +48,13 @@
     </div>
 
     {% for field in form %}
-    {% if field.field.widget.input_type == "checkbox" %}
+    {% if field.name == "durationHours" %}
+    {% include "tools/common/durationRow.html" with hoursField=field minutesField=form.durationMinutes %}
+    {% elif field.name == "durationMinutes" %}
+    {% comment %} Already rendered beside the hours input above. Neither half
+    is ever in irrelevantFieldNames - a virtual event still has a length - so
+    this branch does not need the hidden-row handling below. {% endcomment %}
+    {% elif field.field.widget.input_type == "checkbox" %}
     <div class="form-row form-row-checkbox" data-field="{{ field.name }}">
       <label for="{{ field.id_for_label }}">{{ field }}<span>{{ field.label }}</span></label>
       {% if field.help_text %}<div class="form-help">{{ field.help_text }}</div>{% endif %}
@@ -75,7 +81,14 @@
       {% if field.errors %}<div class="form-errors">{{ field.errors }}</div>{% endif %}
     </div>
     {% else %}
-    <div class="form-row" data-field="{{ field.name }}">
+    {% comment %} form.irrelevantFieldNames is the address block plus the
+    timezone notice, and is non-empty only for a VIRTUAL event, which has no
+    physical location to describe. The row is HIDDEN rather than skipped
+    because convertToEventInfo() reads every one of these fields on submit -
+    an unrendered input posts nothing and would blank the stored values. The
+    create form hides the same set with JS; here the type is fixed and known
+    server-side, so no script is involved. {% endcomment %}
+    <div class="form-row" data-field="{{ field.name }}"{% if field.name in form.irrelevantFieldNames %} style="display: none"{% endif %}>
       {{ field.label_tag }}
       {{ field }}
       {% if field.help_text %}<div class="form-help">{{ field.help_text }}</div>{% endif %}

@@ -17,10 +17,12 @@ The one suite that does NOT force it asserts exactly that gate.
 import datetime
 from unittest import mock
 
+from django.template.loader import get_template
 from django.test import TestCase
 from django.urls import reverse
 
 from tools import eventViews
+from tools.forms import EditEventForm
 from tools.models import EventOwners, PostedEvents, PublishJob
 from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
 
@@ -74,9 +76,12 @@ def editFormData(**overrides):
         "title": "Reading Group",
         "description": "Chapter reading group",
         "eventType": "2",
-        "timezone": "US/Central",
+        # No timezone key - not a field on either form. An edit keeps whatever
+        # zone the row was published in (EditEventForm.eventZoneName).
         "startTime": "2030-07-01T18:00",
-        "endTime": "2030-07-01T19:00",
+        # Length is two inputs; the form derives the end from their sum.
+        "durationHours": "1",
+        "durationMinutes": "0",
         "instructions": "Look for the red banner",
         "locationName": "Little Walnut Creek Library",
         "address": "835 W Rundberg Ln",
@@ -200,7 +205,9 @@ class EditEventUneditableRowTests(EditEventFixtureMixin, TestCase):
         with demoMode():
             response = self.client.get(self.editUrl(event))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["form"].initial["timezone"], "US/Central")
+        # The zone is no longer an initial value - it is not a field. What has
+        # to normalize is the zone the form will publish the edit in.
+        self.assertEqual(response.context["form"].eventZoneName(), "US/Central")
 
     def test_a_timezone_the_form_cannot_offer_is_refused_with_the_real_reason(self):
         # Not "select a valid choice" from a form the user can't fix - the
@@ -293,6 +300,96 @@ class EditEventLockedFieldRenderingTests(EditEventFixtureMixin, TestCase):
                 rowStart = body.index(marker)
                 self.assertIn("form-row-locked", body[max(0, rowStart - 120):rowStart])
 
+    def templateSource(self, name):
+        with open(get_template(name).origin.name, encoding="utf-8") as handle:
+            return handle.read()
+
+    def hiddenFor(self, eventType):
+        event = makePostedEvent(owner=self.owner, eventType=eventType)
+        with demoMode():
+            response = self.client.get(self.editUrl(event))
+        return response, response.context["form"].irrelevantFieldNames
+
+    def assertRowHidden(self, body, name, hidden=True):
+        marker = f'data-field="{name}"'
+        self.assertIn(marker, body)
+        rowStart = body.index(marker)
+        rowTag = body[rowStart:rowStart + 80]
+        if hidden:
+            self.assertIn("display: none", rowTag)
+        else:
+            self.assertNotIn("display: none", rowTag)
+
+    def test_an_in_person_event_shows_the_address_block_and_the_timezone_notice(self):
+        """The only type where the notice is true: for In Person,
+        ActionNetworkAutomation never touches AN's timezone dropdown, so AN
+        reads the time as local to the address instead."""
+        response, hidden = self.hiddenFor(0)
+        self.assertEqual(hidden, ())
+        self.assertNotContains(response, 'style="display: none"')
+
+    def test_a_hybrid_event_keeps_its_address_but_hides_the_timezone_notice(self):
+        """The notice says Echo does not send the timezone to Action Network.
+        That is true for In Person only - for Hybrid the automation DOES set
+        AN's timezone dropdown, so showing it here would be flatly wrong. But
+        a hybrid event has a real location, so the address block stays."""
+        response, hidden = self.hiddenFor(2)
+        self.assertEqual(hidden, ("timezoneWarning",))
+        body = response.content.decode()
+        self.assertRowHidden(body, "timezoneWarning")
+        for name in ("locationName", "address", "city", "zipcode"):
+            with self.subTest(field=name):
+                self.assertRowHidden(body, name, hidden=False)
+
+    def test_a_virtual_event_hides_the_address_block_and_the_timezone_notice(self):
+        """A virtual event has no physical location, so the address fields are
+        dead space and the notice describes reconciling the zone with an
+        address that does not exist."""
+        response, hidden = self.hiddenFor(1)
+        body = response.content.decode()
+        for name in ("locationName", "address", "city", "state", "country",
+                     "zipcode", "timezoneWarning"):
+            with self.subTest(field=name):
+                self.assertIn(name, hidden)
+                self.assertRowHidden(body, name)
+
+    def test_the_edit_form_agrees_with_the_create_forms_javascript(self):
+        """Both forms decide the same two things - address block hidden for
+        Virtual, timezone notice shown only for In Person. They are
+        implemented differently (JS there, server-side here) and drifting
+        apart would mean the same event type explains itself two ways."""
+        template = (self.templateSource("tools/new-event/new.html")
+                    + self.templateSource("tools/new-delegated-event/new.html"))
+        for name in EditEventForm.LOCATION_FIELDS:
+            self.assertIn(f'"{name}"', template)
+        self.assertIn(f'"{EditEventForm.TIMEZONE_NOTICE_FIELD}"', template)
+        # Virtual is 1 and In Person is 0 in both places.
+        self.assertIn('newVal == "1"', template)
+        self.assertIn('newVal == "0"', template)
+
+    def test_the_hidden_rows_still_render_their_inputs_so_they_survive_a_save(self):
+        """Hidden, not skipped. convertToEventInfo() reads every one of these
+        fields on submit - an unrendered input posts nothing, which would blank
+        the stored values on the first edit of a virtual event."""
+        event = makePostedEvent(owner=self.owner, eventType=1)
+        with demoMode():
+            response = self.client.get(self.editUrl(event))
+        body = response.content.decode()
+        for name in ("locationName", "city", "zipcode"):
+            with self.subTest(field=name):
+                self.assertIn(f'name="{name}"', body)
+                self.assertIn(name, response.context["form"].fields)
+
+    def test_the_time_fields_are_never_hidden_on_a_virtual_event(self):
+        """Guards the hidden set against creeping past the address block -
+        a virtual event still has a start and a length."""
+        event = makePostedEvent(owner=self.owner, eventType=1)
+        with demoMode():
+            response = self.client.get(self.editUrl(event))
+        hidden = response.context["form"].irrelevantFieldNames
+        for name in ("startTime", "durationHours", "durationMinutes", "title", "description"):
+            self.assertNotIn(name, hidden)
+
     def test_the_fifteen_minute_time_constraint_is_stated_before_it_is_enforced(self):
         """clean_startTime rejects off-boundary times. Without help text the
         first time a user learns that is a validation error on save."""
@@ -303,7 +400,7 @@ class EditEventLockedFieldRenderingTests(EditEventFixtureMixin, TestCase):
     def test_editable_fields_are_not_marked_locked(self):
         response = self.getForm()
         body = response.content.decode()
-        for name in ("title", "description", "locationName", "startTime", "timezone"):
+        for name in ("title", "description", "locationName", "startTime", "durationHours"):
             marker = f'data-field="{name}"'
             self.assertIn(marker, body)
             rowStart = body.index(marker)
@@ -382,10 +479,10 @@ class EditEventConfirmTests(EditEventFixtureMixin, TestCase):
         # asserting the dict's keys in isolation would pass while the contract
         # between the two silently broke.
         from tools import tasks
-        # Move BOTH ends: pushing start to 19:00 while leaving end at 19:00
-        # would be a zero-length event, which EditEventForm rightly rejects.
-        self.postConfirm(title="Reading Group v2",
-                         startTime="2030-07-01T19:00", endTime="2030-07-01T20:00")
+        # Only the start moves now - the end follows it, because the form
+        # carries a length rather than a second datetime. The old version of
+        # this test had to move both to avoid a zero-length event.
+        self.postConfirm(title="Reading Group v2", startTime="2030-07-01T19:00")
         eventInfo = tasks._rehydrateEventInfo(PublishJob.objects.get().payload)
         self.assertEqual(eventInfo.title, "Reading Group v2")
         self.assertEqual(eventInfo.start.wallTime.hour, 19)

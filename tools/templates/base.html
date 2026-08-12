@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}Echo - Austin DSA{% endblock title %}</title>
     {% load static %}
+    {% load static_tags %}
     {% load navigation_tags %}
     <!-- Favicon/OG block mirrors tree.html - update both on asset rename -->
     <!-- theme-color mirrors --color-primary in custom.css -->
@@ -22,7 +23,10 @@
     <link rel="icon" href="{% static 'images/favicon-32.png' %}" sizes="32x32" />
     <link rel="icon" href="{% static 'images/bat-circle-red.svg' %}" type="image/svg+xml" />
     <link rel="apple-touch-icon" sizes="180x180" href="{% static 'images/apple-touch-icon.png' %}" />
-    <link rel="stylesheet" href="{% static 'css/output.css' %}" />
+    {% comment %} versionedStatic, not static: the plain URL never changes, so
+    a browser that cached output.css keeps using it after a deploy and new
+    rules silently do not apply. See tools/templatetags/static_tags.py. {% endcomment %}
+    <link rel="stylesheet" href="{% versionedStatic 'css/output.css' %}" />
     <script>
       // Saves the users timezone in a cookie
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; // e.g. "America/New_York"
@@ -147,6 +151,38 @@
           }
         });
       }
+
+      // Snap a 15-minute datetime-local input to the nearest quarter hour.
+      //
+      // step="900" only constrains the native spinner - every browser still
+      // lets you TYPE 8:46, and Chrome reports the step mismatch as a generic
+      // bubble on submit rather than at the field. Action Network's date
+      // picker RAISES on any minute outside :00/:15/:30/:45, so the server
+      // rejects those in NewEventForm.clean_startTime; this only spares the
+      // user finding that out after filling the whole form in.
+      //
+      // DELEGATED on document, not a querySelectorAll over the inputs. This
+      // script block is parsed BEFORE <main>, so at this point not one form
+      // field exists yet: a direct loop matches the empty set, binds nothing,
+      // and the feature is silently dead on every page. It shipped that way
+      // once. The loops above it survive only because the header markup they
+      // target sits higher up the document. `change` bubbles, so one listener
+      // here covers create, delegated-create and edit, plus any future field
+      // with the same widget contract, whenever it is added to the page.
+      document.addEventListener("change", (event) => {
+        const input = event.target;
+        if (!(input instanceof HTMLInputElement)) { return; }
+        if (!input.matches('input[type="datetime-local"][step="900"]')) { return; }
+        if (!input.value) { return; }
+        const picked = new Date(input.value);
+        if (isNaN(picked)) { return; }
+        picked.setSeconds(0, 0);
+        // setMinutes(60) rolls the hour, and the date, and the year.
+        picked.setMinutes(Math.round(picked.getMinutes() / 15) * 15);
+        const pad = (part) => String(part).padStart(2, "0");
+        input.value = `${picked.getFullYear()}-${pad(picked.getMonth() + 1)}-${pad(picked.getDate())}`
+          + `T${pad(picked.getHours())}:${pad(picked.getMinutes())}`;
+      });
     </script>
     <main class="flex-auto w-full max-w-5xl mx-auto px-4 py-8">
       {% comment %} Default trail (Home > Domain > Page) derived from the nav

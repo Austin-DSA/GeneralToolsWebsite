@@ -28,6 +28,7 @@ from .permissions import *
 from .tasks import publishEventJob, _userCanActOnPostedEvent
 from .timezones import DateTimeWithAcceptedTimeZone
 from . import eventDiff
+from . import utils
 import dataclasses
 from .models import *
 
@@ -208,12 +209,12 @@ def new_event(request):
         logger.info("PublishEvent: Enqueued publish job %s for event %s", job.id, eventInfo.title)
         return redirect("publish-status", jobId=job.id)
     else:
-        form = NewEventForm(
-            initial={
-                "startTime": datetime.datetime.now(),
-                "endTime": datetime.datetime.now(),
-            }
-        )
+        # Next quarter hour on the CHAPTER's clock, not datetime.now(): the
+        # old seed handed the picker whatever minute the page loaded on, which
+        # Action Network's picker cannot store, and read the server's clock
+        # (UTC in production) rather than the zone this form defaults to.
+        # Duration seeds itself from the field's own initial.
+        form = NewEventForm(initial={NewEventForm.Keys.START_TIME: utils.defaultEventStart()})
         return render(request, "tools/new-event/new.html", {"form": form})
 
 # MARK: Delegated Events
@@ -285,7 +286,12 @@ def new_delegated_event(request):
             e = DelegatedEvents.objects.create(title = eventInfo.title,
                                                start = utcStart,
                                                end = utcEnd,
-                                               timezone = form.cleaned_data[NewEventForm.Keys.TIMEZONE],
+                                               # Was form.cleaned_data["timezone"] back when the form
+                                               # asked. It no longer does, and eventInfo already
+                                               # carries the zone the form decided on - reading it
+                                               # back off eventInfo keeps this row and what was
+                                               # actually published from ever disagreeing.
+                                               timezone = eventInfo.start.zoneName,
                                                locationName = eventInfo.locationName,
                                                streetAddress = eventInfo.streetAddress,
                                                city = eventInfo.city,
@@ -358,12 +364,8 @@ def new_delegated_event(request):
                 request, "tools/new-delegated-event/error.html", dataclasses.asdict(result)
             )
     else:
-        form = NewEventForm(
-            initial={
-                "startTime": datetime.datetime.now(),
-                "endTime": datetime.datetime.now(),
-            }
-        )
+        # Same seed as new_event above, for the same reasons.
+        form = NewEventForm(initial={NewEventForm.Keys.START_TIME: utils.defaultEventStart()})
         return render(request, "tools/new-delegated-event/new.html", {"form": form})
     
 @login_required
@@ -457,6 +459,19 @@ def approve_delegated_event(request, id):
 # Python traceback on the status page, refuse up front, before any job row
 # exists. DELETE this constant and its two call sites when Phase 4 lands: it
 # is a deliberate, greppable feature gate, not a permanent guard.
+#
+# ONE THING PHASE 4 MUST HANDLE BEFORE REMOVING THIS. A row published before
+# the duration input existed can have any end minute, and EditEventForm
+# deliberately preserves that remainder (it adds e.g. a "20" choice to the
+# minutes dropdown) so an unrelated edit does not silently move the event's
+# end. The cost is that such a row can validate and re-derive an end on a
+# minute Action Network's date picker REFUSES - _fillOutDatePicker raises on
+# anything outside :00/:15/:30/:45. Today that is harmless because no real
+# UPDATE reaches Selenium. Once it does, the raise lands AFTER the Zoom meeting
+# has already been patched, which is the partial-apply failure clean_startTime
+# exists to prevent. So the AN update driver must snap-or-refuse an off-grid
+# end before anything else is mutated, or the form must force a grid choice as
+# soon as the user touches anything time-related.
 EDITING_REQUIRES_DEMO_MODE = True
 
 

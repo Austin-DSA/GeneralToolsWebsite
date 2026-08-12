@@ -12,10 +12,13 @@ Five deliberate differences from the create form are pinned here:
 3. `ignoreResolveableConflics` (the live, deliberately-kept misspelling) is
    deleted - the edit preview never runs a conflict dry run in this phase, so
    offering to override a conflict we never checked for would be a lie.
-4. startTime/endTime are snapped to 15-minute increments, because Action
-   Network's date picker only ever selects :00/:15/:30/:45 and raises on
-   anything else - and this must be done WITHOUT mutating NewEventForm's own
-   class-level widgets, or the create form would silently change too.
+4. A legacy row's own duration is added to the duration dropdown's choices
+   when it is not one of the standard 15-minute steps, so an event published
+   before that field existed can still be edited without its end time being
+   silently moved - and this must be done WITHOUT mutating NewEventForm's own
+   class-level choices, or the create form would offer it too.
+   (The 15-minute rule itself now lives on NewEventForm, since the create
+   form can no longer produce an off-boundary time either.)
 5. `initialFromEvent` normalizes PostedEvents.timezone to one of the four
    aliases NewEventForm.timezone's ChoiceField actually offers (a stored row
    can legitimately hold the IANA spelling instead - see acceptedZoneFor).
@@ -29,9 +32,10 @@ import datetime
 
 from django.test import TestCase
 
+from tools import utils
 from tools.EventAutomation import ActionNetworkAutomation
 from tools.forms import EditEventForm, NewEventForm, StaticTextWidget, acceptedZoneFor
-from tools.models import PostedEvents
+from tools.models import EventOwners, PostedEvents, User
 
 
 def makePostedEvent(**overrides):
@@ -68,6 +72,19 @@ def makePostedEvent(**overrides):
     return PostedEvents.objects.create(**fields)
 
 
+def _eventDurationParts(event) -> tuple[int, int]:
+    """(hours, minutes) for an event's stored span - what the two length
+    inputs hold when nothing has been edited.
+
+    Delegates to the production helper on purpose: a "nothing edited" POST is
+    by definition whatever the form pre-filled, so re-deriving it here with
+    different arithmetic would test the test rather than the form. The
+    round-trip assertions then compare that submission against the stored
+    times, which is the property that actually matters.
+    """
+    return utils.splitDuration(EditEventForm.storedDurationMinutes(event))
+
+
 def validEditPostData(event, **overrides):
     """A POST body for EditEventForm that matches `event` exactly - the
     "nothing edited" submission. Field names/values mirror
@@ -78,8 +95,9 @@ def validEditPostData(event, **overrides):
         NewEventForm.Keys.DESCRIPTION: event.description,
         NewEventForm.Keys.EVENT_TYPE: str(event.eventType),
         NewEventForm.Keys.START_TIME: event.getStartLocalized().strftime("%Y-%m-%dT%H:%M"),
-        NewEventForm.Keys.END_TIME: event.getEndLocalized().strftime("%Y-%m-%dT%H:%M"),
-        NewEventForm.Keys.TIMEZONE: acceptedZoneFor(event.timezone),
+        NewEventForm.Keys.DURATION_HOURS: str(_eventDurationParts(event)[0]),
+        NewEventForm.Keys.DURATION_MINUTES: str(_eventDurationParts(event)[1]),
+        # No timezone key - not a field on either form.
         NewEventForm.Keys.INSTRUCTIONS: event.instructions,
         NewEventForm.Keys.LOCATION_NAME: event.locationName,
         NewEventForm.Keys.ADDRESS: event.streetAddress,
@@ -150,11 +168,20 @@ class IgnoreResolveableConflictsAbsentTests(TestCase):
 
 
 class TimezoneWarningOverrideTests(TestCase):
-    """NewEventForm.timezoneWarning's copy is written for someone creating a
-    brand new event (its second half is create-time-only advice about hiding
-    a secret address before first publish) - neither line is actionable on
-    an edit, so EditEventForm overrides the field with edit-appropriate copy
-    rather than either deleting it or leaving the create-time text in place."""
+    """The timezone notice, on both forms.
+
+    Its ORIGINAL copy said Action Network "will deduce the timezone by the
+    physical location you enter, so make sure the timezone field matches" -
+    which reads as though the timezone field feeds AN. It does not: for an In
+    Person event ActionNetworkAutomation never touches AN's timezone dropdown
+    (the guard at ActionNetworkAutomation.py:542 runs only for VIRTUAL and
+    HYBRID). The advice was right and the stated reason was wrong; what
+    actually breaks is Zoom and Google Calendar, which DO read the field,
+    disagreeing with the time AN derived from the address.
+
+    EditEventForm still overrides the copy because the create version carries
+    create-only advice (hiding a secret address before first publish).
+    """
 
     def test_edit_form_warning_text_differs_from_the_create_forms(self):
         event = makePostedEvent()
@@ -165,11 +192,10 @@ class TimezoneWarningOverrideTests(TestCase):
             createForm.fields["timezoneWarning"].initial,
         )
 
-    def test_edit_form_warning_does_not_mention_creating_or_hiding_an_address(self):
+    def test_edit_form_warning_does_not_mention_hiding_an_address(self):
         event = makePostedEvent()
         form = EditEventForm(event=event)
         warningText = form.fields["timezoneWarning"].initial.lower()
-        self.assertNotIn("creating", warningText)
         self.assertNotIn("secret", warningText)
 
     def test_edit_form_warning_still_uses_a_static_text_widget_and_is_not_required(self):
@@ -179,10 +205,47 @@ class TimezoneWarningOverrideTests(TestCase):
         self.assertIsInstance(field.widget, StaticTextWidget)
         self.assertFalse(field.required)
 
-    def test_new_event_form_copy_is_unchanged(self):
-        # The instruction was explicit: don't touch NewEventForm's own field.
-        createForm = NewEventForm()
-        self.assertIn("creating", createForm.fields["timezoneWarning"].initial.lower())
+    def test_both_copies_name_the_systems_that_actually_disagree(self):
+        """The whole point of the notice. Naming only Action Network - as the
+        original did - leaves the reader with no idea what goes wrong."""
+        event = makePostedEvent()
+        for label, text in [
+            ("create", NewEventForm().fields["timezoneWarning"].initial),
+            ("edit", EditEventForm(event=event).fields["timezoneWarning"].initial),
+        ]:
+            with self.subTest(form=label):
+                lowered = text.lower()
+                self.assertIn("zoom", lowered)
+                self.assertIn("google calendar", lowered)
+                self.assertIn("action network", lowered)
+
+    def test_neither_copy_tells_the_user_to_pick_a_timezone(self):
+        """There is no timezone input any more. Copy telling the reader to
+        choose one sends them hunting for a field that does not exist - which
+        is exactly what the previous version of this notice did."""
+        event = makePostedEvent()
+        for label, text in [
+            ("create", NewEventForm().fields["timezoneWarning"].initial),
+            ("edit", EditEventForm(event=event).fields["timezoneWarning"].initial),
+        ]:
+            with self.subTest(form=label):
+                lowered = " ".join(text.lower().split())
+                for phrase in ("pick the timezone", "timezone you pick", "select a timezone",
+                               "timezone field", "choose the timezone"):
+                    self.assertNotIn(phrase, lowered)
+
+    def test_the_create_copy_says_which_clock_the_time_is_read_on(self):
+        """The removed dropdown was the only thing on the form naming the
+        zone. Something still has to."""
+        text = " ".join(NewEventForm().fields["timezoneWarning"].initial.lower().split())
+        self.assertIn("central", text)
+
+    def test_the_label_no_longer_names_only_the_timezone(self):
+        """The create copy's second paragraph is address advice, so a label
+        reading "Time Zone Warning" is why the notice scanned as a
+        non-sequitur."""
+        self.assertEqual(NewEventForm().fields["timezoneWarning"].label,
+                         "Timezone and location")
 
 
 class RequiredEventKwargTests(TestCase):
@@ -191,26 +254,76 @@ class RequiredEventKwargTests(TestCase):
             EditEventForm()
 
 
-class FifteenMinuteSnappingTests(TestCase):
-    def test_widget_step_is_900_on_this_instance(self):
-        event = makePostedEvent()
-        form = EditEventForm(event=event)
-        self.assertEqual(form.fields[NewEventForm.Keys.START_TIME].widget.attrs["step"], "900")
-        self.assertEqual(form.fields[NewEventForm.Keys.END_TIME].widget.attrs["step"], "900")
+def makeActiveOwner(name="Reading Group Committee"):
+    """An owner NewEventForm's dropdown will actually offer: permanent, and
+    with at least one authorizer (see forms._activeOwnerQueryset)."""
+    owner = EventOwners.objects.create(
+        name=name,
+        expiration=datetime.datetime(2030, 1, 1, tzinfo=datetime.UTC),
+        isPermanent=True,
+    )
+    owner.authorizers.add(User.objects.create_user(username=f"auth-{name}", password="x"))
+    return owner
 
-    def test_new_event_form_widgets_are_not_mutated(self):
-        # The regression this whole approach exists to prevent: NewEventForm's
-        # startTime/endTime widget attrs are declared as CLASS attributes.
-        # Instantiating EditEventForm (which sets step="900" on ITS fields)
-        # must never leak onto NewEventForm - neither the shared base_fields
-        # nor a brand new NewEventForm instance created afterward.
+
+def validCreatePostData(owner, **overrides):
+    """A minimal valid NewEventForm POST body (virtual event, so the location
+    fields can stay empty)."""
+    data = {
+        "owner": owner.name, "title": "x", "description": "x",
+        "eventType": "1",
+        "startTime": "2030-07-01T19:00",
+        "durationHours": "1", "durationMinutes": "0",
+        "instructions": "x", "city": "Austin", "state": "TX", "country": "US",
+    }
+    data.update(overrides)
+    return data
+
+
+class FifteenMinuteSnappingTests(TestCase):
+    """The rule now lives on NewEventForm, so BOTH forms enforce it.
+
+    It used to be edit-only, on the reasoning that the create flow's behaviour
+    was pinned and should not move. That left the create form able to accept
+    6:37 PM and then raise inside Selenium mid-publish - after the Zoom
+    meeting already existed. With the end time replaced by a duration
+    dropdown, a quarter-hour start is also the only thing keeping the DERIVED
+    end on the grid, so the check belongs on the base form.
+    """
+
+    def test_widget_step_is_900_on_both_forms(self):
         event = makePostedEvent()
-        EditEventForm(event=event)  # instantiate - this is the mutation risk
-        self.assertEqual(NewEventForm.base_fields[NewEventForm.Keys.START_TIME].widget.attrs["step"], "60")
-        self.assertEqual(NewEventForm.base_fields[NewEventForm.Keys.END_TIME].widget.attrs["step"], "60")
-        freshCreateForm = NewEventForm()
-        self.assertEqual(freshCreateForm.fields[NewEventForm.Keys.START_TIME].widget.attrs["step"], "60")
-        self.assertEqual(freshCreateForm.fields[NewEventForm.Keys.END_TIME].widget.attrs["step"], "60")
+        self.assertEqual(
+            EditEventForm(event=event).fields[NewEventForm.Keys.START_TIME].widget.attrs["step"],
+            "900",
+        )
+        self.assertEqual(
+            NewEventForm().fields[NewEventForm.Keys.START_TIME].widget.attrs["step"], "900",
+        )
+
+    def test_the_edit_form_does_not_mutate_the_create_forms_minute_choices(self):
+        # The regression this approach exists to prevent, now that the
+        # instance-level mutation is the minutes choice list rather than a
+        # widget attr: EditEventForm adds a legacy row's own remainder to ITS
+        # choices, and that must never leak onto NewEventForm - neither the
+        # shared base_fields nor a NewEventForm built afterward.
+        standard = set(dict(utils.durationMinuteChoices()))
+        event = makePostedEvent(
+            start=datetime.datetime(2030, 7, 1, 23, 0, tzinfo=datetime.UTC),
+            end=datetime.datetime(2030, 7, 1, 23, 50, tzinfo=datetime.UTC),  # 50 minutes
+        )
+        editForm = EditEventForm(event=event)
+        self.assertIn(
+            50, {int(v) for v, _ in editForm.fields[NewEventForm.Keys.DURATION_MINUTES].choices}
+        )
+        self.assertEqual(
+            {int(v) for v, _ in NewEventForm.base_fields[NewEventForm.Keys.DURATION_MINUTES].choices},
+            standard,
+        )
+        self.assertEqual(
+            {int(v) for v, _ in NewEventForm().fields[NewEventForm.Keys.DURATION_MINUTES].choices},
+            standard,
+        )
 
     def test_rejects_a_start_time_seven_minutes_past_the_hour(self):
         event = makePostedEvent()
@@ -221,51 +334,169 @@ class FifteenMinuteSnappingTests(TestCase):
 
     def test_accepts_a_start_time_on_a_fifteen_minute_boundary(self):
         event = makePostedEvent()
-        data = validEditPostData(event, startTime="2030-07-01T18:15", endTime="2030-07-01T19:15")
+        data = validEditPostData(event, startTime="2030-07-01T18:15")
         form = EditEventForm(data, event=event)
         self.assertTrue(form.is_valid(), form.errors)
 
-    def test_rejects_an_end_time_off_the_boundary_too(self):
-        event = makePostedEvent()
-        data = validEditPostData(event, endTime="2030-07-01T19:14")
-        form = EditEventForm(data, event=event)
-        self.assertFalse(form.is_valid())
-        self.assertIn(NewEventForm.Keys.END_TIME, form.errors)
-
-
-class EndAfterStartTests(TestCase):
-    def test_end_before_start_is_rejected(self):
-        event = makePostedEvent()
-        data = validEditPostData(event, startTime="2030-07-01T19:00", endTime="2030-07-01T18:00")
-        form = EditEventForm(data, event=event)
-        self.assertFalse(form.is_valid())
-
-    def test_end_equal_to_start_is_rejected(self):
-        event = makePostedEvent()
-        data = validEditPostData(event, startTime="2030-07-01T18:00", endTime="2030-07-01T18:00")
-        form = EditEventForm(data, event=event)
-        self.assertFalse(form.is_valid())
-
-    def test_end_after_start_is_accepted(self):
-        event = makePostedEvent()
-        data = validEditPostData(event)
-        form = EditEventForm(data, event=event)
-        self.assertTrue(form.is_valid(), form.errors)
-
-    def test_new_event_form_itself_still_has_no_such_check(self):
-        # Pin the "don't touch NewEventForm" boundary: the create form has no
-        # end-after-start validation (confirmed by reading its clean* methods -
-        # there is none), and this change must not add one there.
-        data = {
-            "title": "x", "description": "x", "eventType": "1", "timezone": "US/Central",
-            "startTime": "2030-07-01T19:00", "endTime": "2030-07-01T18:00",
-            "instructions": "x", "city": "Austin", "state": "TX", "country": "US",
-        }
+    def test_the_create_form_rejects_an_off_boundary_start_too(self):
+        data = validCreatePostData(makeActiveOwner(), startTime="2030-07-01T19:07")
         form = NewEventForm(data)
-        form.is_valid()
-        self.assertNotIn("__all__", form.errors)
-        self.assertNotIn(NewEventForm.Keys.START_TIME, form.errors)
-        self.assertNotIn(NewEventForm.Keys.END_TIME, form.errors)
+        self.assertFalse(form.is_valid())
+        self.assertIn(NewEventForm.Keys.START_TIME, form.errors)
+
+    def test_the_create_form_accepts_an_on_boundary_start(self):
+        data = validCreatePostData(makeActiveOwner(), startTime="2030-07-01T19:45")
+        form = NewEventForm(data)
+        self.assertTrue(form.is_valid(), form.errors)
+
+
+class DurationReplacesEndTimeTests(TestCase):
+    """The end time is derived, not entered, so the three ways the old pair
+    could disagree are now unrepresentable rather than validated against."""
+
+    def test_there_is_no_end_time_field_on_either_form(self):
+        event = makePostedEvent()
+        self.assertNotIn("endTime", NewEventForm().fields)
+        self.assertNotIn("endTime", EditEventForm(event=event).fields)
+
+    def test_every_minute_choice_keeps_a_quarter_hour_start_on_the_grid(self):
+        # The derived end only lands on :00/:15/:30/:45 because every offered
+        # remainder is itself a multiple of 15 (and whole hours cannot move it
+        # off the grid). If a 20-minute option were ever added, AN would start
+        # refusing end times again.
+        #
+        # This holds for durationMinuteChoices() - the choices a NEW event can
+        # pick from. It is deliberately NOT true of an EditEventForm built on a
+        # legacy row: that instance gets the row's own off-grid remainder added
+        # to its dropdown, precisely so an unrelated edit cannot move the end.
+        # See the Phase 4 note on eventViews.EDITING_REQUIRES_DEMO_MODE for why
+        # that is safe today and what has to happen before it ships.
+        for minutes, _ in utils.durationMinuteChoices():
+            self.assertEqual(minutes % 15, 0, f"{minutes} is not a multiple of 15")
+
+    def test_the_minute_dropdown_offers_exactly_the_four_quarters(self):
+        self.assertEqual(
+            [minutes for minutes, _ in utils.durationMinuteChoices()], [0, 15, 30, 45]
+        )
+
+    def test_the_derived_end_is_start_plus_hours_and_minutes(self):
+        data = validCreatePostData(
+            makeActiveOwner(),
+            startTime="2030-07-01T19:00",
+            durationHours="1",
+            durationMinutes="30",
+        )
+        form = NewEventForm(data)
+        self.assertTrue(form.is_valid(), form.errors)
+        info = form.convertToEventInfo()
+        self.assertEqual(info.end.wallTime, datetime.datetime(2030, 7, 1, 20, 30))
+        self.assertEqual(info.start.wallTime, datetime.datetime(2030, 7, 1, 19, 0))
+
+    def test_hours_alone_is_a_complete_length(self):
+        """0m is a real choice, so a whole-hour event needs no minutes."""
+        data = validCreatePostData(
+            makeActiveOwner(),
+            startTime="2030-07-01T19:00",
+            durationHours="2",
+            durationMinutes="0",
+        )
+        form = NewEventForm(data)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.convertToEventInfo().end.wallTime, datetime.datetime(2030, 7, 1, 21, 0)
+        )
+
+    def test_minutes_alone_is_a_complete_length(self):
+        """0 hours is valid - a 45-minute event is 0h 45m, which is why the
+        hours field is min_value=0 and not 1."""
+        data = validCreatePostData(
+            makeActiveOwner(),
+            startTime="2030-07-01T19:00",
+            durationHours="0",
+            durationMinutes="45",
+        )
+        form = NewEventForm(data)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.convertToEventInfo().end.wallTime, datetime.datetime(2030, 7, 1, 19, 45)
+        )
+
+    def test_a_zero_length_event_is_rejected(self):
+        """The one bad length the split inputs can express that the old single
+        dropdown could not - it had no zero choice."""
+        form = NewEventForm(
+            validCreatePostData(makeActiveOwner(), durationHours="0", durationMinutes="0")
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("has to last some time", str(form.errors))
+
+    def test_negative_hours_are_rejected(self):
+        form = NewEventForm(validCreatePostData(makeActiveOwner(), durationHours="-1"))
+        self.assertFalse(form.is_valid())
+        self.assertIn(NewEventForm.Keys.DURATION_HOURS, form.errors)
+
+    def test_fractional_hours_are_rejected(self):
+        """The hours input is whole numbers only - 1.5 has to be 1h 30m, or
+        the derived end lands off the 15-minute grid."""
+        form = NewEventForm(validCreatePostData(makeActiveOwner(), durationHours="1.5"))
+        self.assertFalse(form.is_valid())
+        self.assertIn(NewEventForm.Keys.DURATION_HOURS, form.errors)
+
+    def test_minutes_off_the_quarter_hour_grid_are_rejected(self):
+        form = NewEventForm(validCreatePostData(makeActiveOwner(), durationMinutes="37"))
+        self.assertFalse(form.is_valid())
+        self.assertIn(NewEventForm.Keys.DURATION_MINUTES, form.errors)
+
+    def test_there_is_no_upper_bound_on_hours(self):
+        """The old single dropdown capped at 12h, which made a weekend-long
+        event uncreatable. Nothing replaces that cap."""
+        data = validCreatePostData(
+            makeActiveOwner(),
+            startTime="2030-07-01T09:00",
+            durationHours="60",
+            durationMinutes="0",
+        )
+        form = NewEventForm(data)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.convertToEventInfo().end.wallTime, datetime.datetime(2030, 7, 3, 21, 0)
+        )
+
+    def test_a_two_hour_event_across_the_dst_boundary_stays_two_wall_clock_hours(self):
+        # 2030-03-10 is US spring forward. "2h" from 1:00 AM means the clock
+        # reads 3:00 AM at the end, not 4:00 - the duration is added to the
+        # WALL time before any zone is attached. Getting this backwards would
+        # move the end by an hour on two days a year.
+        data = validCreatePostData(
+            makeActiveOwner(),
+            startTime="2030-03-10T01:00",
+            durationHours="2",
+            durationMinutes="0",
+        )
+        form = NewEventForm(data)
+        self.assertTrue(form.is_valid(), form.errors)
+        info = form.convertToEventInfo()
+        self.assertEqual(info.end.wallTime, datetime.datetime(2030, 3, 10, 3, 0))
+
+    def test_a_legacy_duration_is_offered_so_an_unrelated_edit_does_not_move_it(self):
+        event = makePostedEvent(
+            start=datetime.datetime(2030, 7, 1, 23, 0, tzinfo=datetime.UTC),
+            end=datetime.datetime(2030, 7, 2, 2, 20, tzinfo=datetime.UTC),  # 3h 20m
+        )
+        form = EditEventForm(validEditPostData(event), event=event)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.totalDurationMinutes(), 200)
+
+    def test_a_legacy_duration_longer_than_the_old_cap_still_round_trips(self):
+        event = makePostedEvent(
+            start=datetime.datetime(2030, 7, 1, 23, 0, tzinfo=datetime.UTC),
+            end=datetime.datetime(2030, 7, 3, 23, 0, tzinfo=datetime.UTC),  # two days
+        )
+        form = EditEventForm(validEditPostData(event), event=event)
+        self.assertTrue(form.is_valid(), form.errors)
+        # 48h, not "2d" - the hours input has no day component beside it.
+        self.assertEqual(form.cleaned_data[NewEventForm.Keys.DURATION_HOURS], 48)
+        self.assertEqual(form.totalDurationMinutes(), 2 * 24 * 60)
 
 
 class InitialFromEventTests(TestCase):
@@ -302,21 +533,42 @@ class InitialFromEventTests(TestCase):
         self.assertEqual(
             initial[NewEventForm.Keys.START_TIME], event.getStartLocalized().replace(tzinfo=None),
         )
-        self.assertEqual(
-            initial[NewEventForm.Keys.END_TIME], event.getEndLocalized().replace(tzinfo=None),
-        )
+        # The end is seeded as a LENGTH split across two inputs, not a second
+        # datetime.
+        self.assertEqual(initial[NewEventForm.Keys.DURATION_HOURS], 1)
+        self.assertEqual(initial[NewEventForm.Keys.DURATION_MINUTES], 0)
 
-    def test_timezone_normalizes_iana_spelling_to_the_accepted_alias(self):
-        # The found-and-fixed bug: a row stored with the IANA spelling used to
-        # produce an initial value the ChoiceField doesn't offer at all.
+    def test_the_zone_is_not_seeded_as_an_initial_value_at_all(self):
+        """It stopped being a field. Leaving a stale key in `initial` would be
+        harmless today and misleading the moment someone went looking for the
+        input it implies."""
+        initial = EditEventForm.initialFromEvent(makePostedEvent())
+        self.assertNotIn("timezone", initial)
+
+    def test_an_iana_spelling_normalizes_to_the_accepted_alias_for_publishing(self):
+        # The found-and-fixed bug, moved: a row stored with the IANA spelling
+        # used to produce a ChoiceField value nothing offered. The zone is no
+        # longer picked, but it still has to reach TZ_TO_AN_TZ as an alias.
         event = makePostedEvent(timezone="America/Chicago")
-        initial = EditEventForm.initialFromEvent(event)
-        self.assertEqual(initial[NewEventForm.Keys.TIMEZONE], "US/Central")
+        self.assertEqual(EditEventForm(event=event).eventZoneName(), "US/Central")
 
-    def test_timezone_already_an_accepted_alias_passes_through_unchanged(self):
+    def test_an_accepted_alias_passes_through_unchanged(self):
         event = makePostedEvent(timezone="US/Eastern")
-        initial = EditEventForm.initialFromEvent(event)
-        self.assertEqual(initial[NewEventForm.Keys.TIMEZONE], "US/Eastern")
+        self.assertEqual(EditEventForm(event=event).eventZoneName(), "US/Eastern")
+
+    def test_editing_a_non_central_row_does_not_drag_it_to_the_chapter_zone(self):
+        """The reason eventZoneName is a hook and not a constant. An edit that
+        never touched the time must not move the event by an hour."""
+        event = makePostedEvent(timezone="US/Pacific")
+        form = EditEventForm(validEditPostData(event), event=event)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.convertToEventInfo().start.zoneName, "US/Pacific")
+
+    def test_the_start_label_names_the_rows_own_zone_not_central(self):
+        event = makePostedEvent(timezone="US/Eastern")
+        label = EditEventForm(event=event).fields[NewEventForm.Keys.START_TIME].label
+        self.assertIn("Eastern", label)
+        self.assertNotIn("Central", label)
 
 
 class AcceptedZoneForTests(TestCase):
@@ -375,8 +627,8 @@ class RoundTripUneditedSubmitTests(TestCase):
             NewEventForm.Keys.DESCRIPTION: initial[NewEventForm.Keys.DESCRIPTION],
             NewEventForm.Keys.EVENT_TYPE: str(initial[NewEventForm.Keys.EVENT_TYPE]),
             NewEventForm.Keys.START_TIME: initial[NewEventForm.Keys.START_TIME].strftime("%Y-%m-%dT%H:%M"),
-            NewEventForm.Keys.END_TIME: initial[NewEventForm.Keys.END_TIME].strftime("%Y-%m-%dT%H:%M"),
-            NewEventForm.Keys.TIMEZONE: initial[NewEventForm.Keys.TIMEZONE],
+            NewEventForm.Keys.DURATION_HOURS: str(initial[NewEventForm.Keys.DURATION_HOURS]),
+            NewEventForm.Keys.DURATION_MINUTES: str(initial[NewEventForm.Keys.DURATION_MINUTES]),
             NewEventForm.Keys.INSTRUCTIONS: initial[NewEventForm.Keys.INSTRUCTIONS],
             NewEventForm.Keys.LOCATION_NAME: initial[NewEventForm.Keys.LOCATION_NAME],
             NewEventForm.Keys.ADDRESS: initial[NewEventForm.Keys.ADDRESS],
@@ -390,3 +642,131 @@ class RoundTripUneditedSubmitTests(TestCase):
         eventInfo = form.convertToEventInfo()
         self.assertEqual(eventInfo.title, event.title)
         self.assertEqual(eventInfo.start.utc(), event.getStartLocalized())
+
+
+class DstRoundTripTests(TestCase):
+    """A row whose span crosses a DST transition must still be a fixed point.
+
+    The form's length is WALL-CLOCK minutes: convertToEventInfo adds it to the
+    naive wall time before any zone is attached. But getStartLocalized() and
+    getEndLocalized() come back as pytz datetimes with *different* fixed-offset
+    tzinfo objects either side of a transition, so subtracting them aware gives
+    ELAPSED time. Deriving the initial one way and rebuilding the end the other
+    made an untouched edit move the event by an hour on all three systems.
+    """
+
+    @staticmethod
+    def _fallBackEvent():
+        # 2030-11-03, fall back at 2 AM Central. 1:00 CDT -> 3:00 CST is two
+        # hours on the wall clock and three elapsed.
+        return makePostedEvent(
+            start=datetime.datetime(2030, 11, 3, 6, 0, tzinfo=datetime.UTC),   # 01:00 CDT
+            end=datetime.datetime(2030, 11, 3, 9, 0, tzinfo=datetime.UTC),     # 03:00 CST
+            timezone="US/Central",
+        )
+
+    def test_the_stored_length_is_read_on_the_wall_clock_not_as_elapsed_time(self):
+        event = self._fallBackEvent()
+        self.assertEqual(EditEventForm.storedDurationMinutes(event), 120)
+        # The aware reading, which is what this used to do.
+        self.assertEqual(
+            utils.durationMinutes(event.getStartLocalized(), event.getEndLocalized()), 180
+        )
+
+    def test_the_form_prefills_the_wall_clock_length(self):
+        initial = EditEventForm.initialFromEvent(self._fallBackEvent())
+        self.assertEqual(initial[NewEventForm.Keys.DURATION_HOURS], 2)
+        self.assertEqual(initial[NewEventForm.Keys.DURATION_MINUTES], 0)
+
+    def test_submitting_it_untouched_does_not_move_the_end(self):
+        event = self._fallBackEvent()
+        form = EditEventForm(validEditPostData(event), event=event)
+        self.assertTrue(form.is_valid(), form.errors)
+        eventInfo = form.convertToEventInfo()
+        self.assertEqual(
+            eventInfo.end.wallTime,
+            event.getEndLocalized().replace(tzinfo=None),
+            "an unrelated edit moved the event's end across the DST boundary",
+        )
+
+    def test_an_ordinary_row_is_unaffected_by_the_wall_clock_reading(self):
+        """The fix must not change the 363 days a year that have no transition."""
+        event = makePostedEvent()
+        self.assertEqual(
+            EditEventForm.storedDurationMinutes(event),
+            utils.durationMinutes(event.getStartLocalized(), event.getEndLocalized()),
+        )
+
+
+class DurationCannotOverflowTheCalendarTests(TestCase):
+    """durationHours has no maximum on purpose, but datetime does.
+
+    convertToEventInfo derives the end as start + the span, and that raises
+    OverflowError past year 9999 - outside any try in all three views, so it
+    was a 500 rather than a form error. One digit too many in a number input
+    was enough, from anyone holding the publish permission.
+    """
+
+    def test_an_absurd_hour_count_is_a_form_error_not_a_crash(self):
+        data = validCreatePostData(makeActiveOwner(), durationHours="100000000")
+        form = NewEventForm(data)
+        self.assertFalse(form.is_valid())
+        self.assertIn("runs off the end of the calendar", str(form.errors))
+
+    def test_a_number_too_big_for_timedelta_is_also_a_form_error(self):
+        """The other failure mode: OverflowError from the C conversion itself
+        rather than from the date arithmetic."""
+        data = validCreatePostData(makeActiveOwner(), durationHours="99999999999")
+        form = NewEventForm(data)
+        self.assertFalse(form.is_valid())
+        self.assertIn("runs off the end of the calendar", str(form.errors))
+
+    def test_convertToEventInfo_does_not_raise_for_a_rejected_length(self):
+        """The guard is only worth anything if it fires before the arithmetic
+        the view will do - convertToEventInfo returns None for an invalid
+        form, and must not blow up reaching that conclusion."""
+        data = validCreatePostData(makeActiveOwner(), durationHours="100000000")
+        form = NewEventForm(data)
+        self.assertIsNone(form.convertToEventInfo())
+
+    def test_a_genuinely_long_event_is_still_allowed(self):
+        """'No maximum' has to keep meaning no policy ceiling. A month-long
+        event is unusual, not invalid."""
+        data = validCreatePostData(
+            makeActiveOwner(), startTime="2030-07-01T19:00", durationHours="720",
+            durationMinutes="0",
+        )
+        form = NewEventForm(data)
+        self.assertTrue(form.is_valid(), form.errors)
+        info = form.convertToEventInfo()
+        self.assertEqual(info.end.wallTime, datetime.datetime(2030, 7, 31, 19, 0))
+
+
+class LegacyZipTests(TestCase):
+    """zip is a CharField(max_length=10), which fits ZIP+4 exactly, while the
+    form field is an IntegerField. int("78704-1234") raises during form
+    construction, so one hyphenated row took the edit page down with a 500 on
+    both GET and POST."""
+
+    def test_a_zip_plus_four_row_still_loads_the_edit_form(self):
+        event = makePostedEvent(zip="78704-1234")
+        form = EditEventForm(event=event)  # must not raise
+        self.assertEqual(form.initial[NewEventForm.Keys.ZIP_CODE], 78704)
+
+    def test_a_non_numeric_zip_degrades_to_blank_rather_than_raising(self):
+        event = makePostedEvent(zip="ABCDE")
+        self.assertIsNone(
+            EditEventForm.initialFromEvent(event)[NewEventForm.Keys.ZIP_CODE]
+        )
+
+    def test_an_ordinary_zip_is_untouched(self):
+        event = makePostedEvent(zip="78751")
+        self.assertEqual(
+            EditEventForm.initialFromEvent(event)[NewEventForm.Keys.ZIP_CODE], 78751
+        )
+
+    def test_an_empty_zip_is_still_none(self):
+        event = makePostedEvent(zip="")
+        self.assertIsNone(
+            EditEventForm.initialFromEvent(event)[NewEventForm.Keys.ZIP_CODE]
+        )

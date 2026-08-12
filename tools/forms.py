@@ -12,10 +12,11 @@ from django.db.models import Count, Q
 from django.utils.translation import gettext_lazy as _
 from django.utils.safestring import mark_safe
 
-from .timezones import DateTimeWithAcceptedTimeZone, TZ_TO_AN_TZ, TZ_TO_ZOOM_TZ
+from .timezones import CHAPTER_ACCEPTED_ZONE, DateTimeWithAcceptedTimeZone, TZ_TO_AN_TZ, TZ_TO_ZOOM_TZ
 from .EventAutomation import EventAutomationDriver, ActionNetworkAutomation
 
 from . import permissions
+from . import utils
 from .models import User, EventOwners, AccessRequests, LinkTree, LinkTreeItem, QRCode, PostedEvents
 
 STATES = [
@@ -79,9 +80,10 @@ class EventTypes:
         (ActionNetworkAutomation.ANTypes.HYBRID,"Hybrid")
     ]
 
-# The chapter's timezone. Owner expirations are entered and displayed in this
-# zone (the DB stores UTC, per the localize-at-the-edges discipline).
-CHAPTER_TIMEZONE = "America/Chicago"
+# Re-exported so existing `from .forms import CHAPTER_TIMEZONE` callers (see
+# ownerViews) keep working; the constant itself moved to utils, which models
+# can import without the forms -> models cycle.
+from .utils import CHAPTER_TIMEZONE  # noqa: E402  (kept beside its old definition site)
 
 
 def _activeOwnerQueryset():
@@ -100,6 +102,15 @@ def _activeOwnerQueryset():
             .filter(Q(isPermanent=True) | Q(expiration__gt=now)))
 
 
+# Minutes AN's date picker can actually represent (Full CRUD on Events plan
+# §4.4c / ActionNetworkAutomation.CLAUDE.md landmine #2): EditEventScreen's
+# _fillOutDatePicker only selects a <span class="minute"> whose text is one of
+# these four values and RAISES on anything else. Snapping both event forms to
+# this set - rather than letting AN silently round down - is what keeps AN,
+# Zoom and Google Calendar agreeing on the same event time.
+_QUARTER_HOUR_MINUTES = {0, 15, 30, 45}
+
+
 class StaticTextWidget(forms.Widget):
     def render(self, name, value, attrs=None, renderer=None):
         value = value if value is not None else ""
@@ -113,8 +124,17 @@ class NewEventForm(forms.Form):
         # START_DATE = "startDate"
         START_TIME = "startTime"
         # END_DATE = "endDate"
-        END_TIME = "endTime"
-        TIMEZONE = "timezone"
+        # No END_TIME. The end is derived from START_TIME + DURATION (see
+        # convertToEventInfo) rather than entered, so there is no second
+        # datetime for the two to disagree about.
+        # Length is two inputs, not one. There is no DURATION key any more -
+        # the total is computed in clean() and read back with
+        # totalDurationMinutes().
+        DURATION_HOURS = "durationHours"
+        DURATION_MINUTES = "durationMinutes"
+        # No TIMEZONE. Every new event is published in
+        # timezones.CHAPTER_ACCEPTED_ZONE; an edit reuses the zone already
+        # stored on the row. See eventZoneName() below.
         INSTRUCTIONS = "instructions"
         LOCATION_NAME = "locationName"
         ADDRESS = "address"
@@ -151,39 +171,78 @@ class NewEventForm(forms.Form):
         coerce=int,
         empty_value=0
     )
+    # Shown only for In Person (the create templates' JS keys off eventType).
+    #
+    # Two rewrites now. The original said Action Network "will deduce the
+    # timezone by the physical location, so make sure the timezone field
+    # matches", which read as though the picker fed AN - it never did; for an
+    # In Person event ActionNetworkAutomation does not touch AN's timezone
+    # dropdown at all (the guard at ActionNetworkAutomation.py:542 runs only
+    # for VIRTUAL and HYBRID). The second version fixed the reason but still
+    # told the reader to pick a zone. There is no picker any more, so the only
+    # true version is the one below: the divergence is real, and the lever the
+    # user actually has is the ADDRESS.
     timezoneWarning = forms.CharField(
         initial="""
-        When creating an In Person event, Action Network will deduce the timezone by the physical location you enter. 
-        So you will need to make sure the timezone field matches the physical location or else the calendar won't be correct. 
-        If you are doing an in person event where the location is secret and will be sent by email to RSVPs, you can put '-' in the Location name and address and then fill out the city and zip code.
+        Echo publishes every event in Central Time.
+        For an In Person event, Action Network ignores that and reads the start time as local to the address you enter below, while Zoom and Google Calendar keep it Central.
+        Those agree for an address in Central Time. For an address outside it, the same event will show different times in different places - publish it directly in Action Network instead.
+
+        If the location is secret and will be emailed to people who RSVP, put '-' in the Location Name and Street Address, then fill in only the city and zip code.
         """,
         widget=StaticTextWidget(),
         required=False,
-        label="Time Zone Warning"
-    )
-    timezone = forms.ChoiceField(
-        widget=forms.Select(attrs={"class": "form-field w-full"}),
-        choices={timezone: timezone for timezone in TZ_TO_AN_TZ.keys()},
-        initial="America/Chicago",
+        # Not "Time Zone Warning" - the second paragraph is address advice,
+        # and a label naming only the timezone is why this notice reads as a
+        # non-sequitur.
+        label="Timezone and location",
     )
     # type="datetime-local" gives the native browser date/time picker; its
     # value format is fixed as YYYY-MM-DDTHH:MM, hence the explicit
     # widget format + input_formats.
+    #
+    # step="900" makes the native picker step in 15-minute jumps and refuse an
+    # off-boundary value client-side. That is a convenience, not the guarantee:
+    # browsers differ on whether step is enforced for TYPED input (base.html
+    # snaps a typed value for that reason), so clean_startTime re-checks it
+    # server-side regardless.
+    #
+    # The zone is in the LABEL because the user no longer picks it. Without
+    # that, the one piece of information the removed dropdown used to convey -
+    # which clock this time is read on - would be nowhere on the form.
     startTime = forms.DateTimeField(
-        label="Start time",
+        label="Start time (Central)",
         widget=forms.DateTimeInput(
-            attrs={"class": "form-field w-full", "type": "datetime-local", "step": "60"},
+            attrs={"class": "form-field w-full", "type": "datetime-local", "step": "900"},
             format="%Y-%m-%dT%H:%M",
         ),
         input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"],
+        help_text=(
+            "Must land on a 15-minute mark (:00, :15, :30 or :45). "
+            "Action Network's date picker cannot represent any other minute."
+        ),
     )
-    endTime = forms.DateTimeField(
-        label="End time",
-        widget=forms.DateTimeInput(
-            attrs={"class": "form-field w-full", "type": "datetime-local", "step": "60"},
-            format="%Y-%m-%dT%H:%M",
-        ),
-        input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"],
+    # These two replace the second datetime-local that used to ask for an end
+    # time. Three things that pair got wrong, all of which disappear with a
+    # length: an end before the start, an end silently left on the wrong DAY,
+    # and an end on a minute Action Network's picker cannot store.
+    #
+    # Split in two rather than one combined dropdown so the hours side can be
+    # unbounded - see utils.DEFAULT_DURATION_HOURS. min_value=0 (not 1) because
+    # a 45-minute event is 0h 45m; clean() below rejects the 0h 0m corner the
+    # two fields can still express between them.
+    durationHours = forms.IntegerField(
+        label="Duration (hours)",
+        widget=forms.NumberInput(attrs={"class": "form-field w-full", "step": "1", "min": "0"}),
+        min_value=0,
+        initial=utils.DEFAULT_DURATION_HOURS,
+    )
+    durationMinutes = forms.TypedChoiceField(
+        label="Duration (minutes)",
+        widget=forms.Select(attrs={"class": "form-field w-full"}),
+        choices=utils.durationMinuteChoices(),
+        coerce=int,
+        initial=utils.DEFAULT_DURATION_MINUTES_PART,
     )
     instructions = forms.CharField(
         label="Instructions",
@@ -238,6 +297,86 @@ class NewEventForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields[NewEventForm.Keys.OWNER].queryset = _activeOwnerQueryset()
 
+    def clean_startTime(self):
+        """Reject a start Action Network's date picker could not store.
+
+        Previously enforced only on EditEventForm, so the create flow could
+        accept 6:37 PM and then blow up mid-publish inside Selenium
+        (_fillOutDatePicker RAISES on a minute outside this set) - after the
+        Zoom meeting had already been made. Checking it here turns that into a
+        field error on a form the user is still looking at.
+        """
+        value = self.cleaned_data[NewEventForm.Keys.START_TIME]
+        if value.minute not in _QUARTER_HOUR_MINUTES or value.second != 0 or value.microsecond != 0:
+            raise ValidationError(
+                "Start time must be on a 15-minute boundary (:00, :15, :30 or :45) - "
+                "Action Network cannot store other times."
+            )
+        return value
+
+    def totalDurationMinutes(self) -> int:
+        """The two length inputs as a single span, for callers that want it.
+
+        Reads cleaned_data, so it is only meaningful after validation. Returns
+        0 if either half failed to clean, which clean() below has already
+        turned into a user-visible error.
+        """
+        hours = self.cleaned_data.get(NewEventForm.Keys.DURATION_HOURS)
+        minutes = self.cleaned_data.get(NewEventForm.Keys.DURATION_MINUTES)
+        if hours is None or minutes is None:
+            return 0
+        return hours * 60 + minutes
+
+    def eventZoneName(self) -> str:
+        """The accepted-alias zone this event's times are read in.
+
+        A hook, not a constant read, because EditEventForm overrides it: a row
+        published in another zone must keep that zone through an edit. Forcing
+        the chapter zone there would move an existing event by an hour or more
+        as a side effect of a title change.
+        """
+        return CHAPTER_ACCEPTED_ZONE
+
+    def clean(self):
+        """Reject a zero-length event.
+
+        The only length the two inputs can express that the old single
+        dropdown could not: its smallest choice was 15 minutes, so it had no
+        zero. Left unchecked, 0h 0m means start == end, which is a real row
+        with a blank duration on every list page (formatMinutes returns "" for
+        a non-positive span) and an event Action Network has no sane reading
+        of.
+        """
+        cleaned = super().clean()
+        hours = cleaned.get(NewEventForm.Keys.DURATION_HOURS)
+        minutes = cleaned.get(NewEventForm.Keys.DURATION_MINUTES)
+        # Only when both halves cleaned - otherwise the field-level errors
+        # already say what is wrong and this would pile a second, vaguer
+        # message on top of them.
+        if hours is not None and minutes is not None and hours * 60 + minutes <= 0:
+            raise ValidationError(
+                "An event has to last some time - set the hours, the minutes, or both."
+            )
+
+        # The hours input has no maximum on purpose (a weekend-long event has
+        # to be expressible), but "no policy ceiling" is not the same as "any
+        # integer". convertToEventInfo derives the end as start + the span, and
+        # datetime tops out at year 9999, so a long-enough entry raises
+        # OverflowError from inside the view - a 500, not a form error, on all
+        # three flows. One digit too many in a number input is enough. Checked
+        # here by attempting the very arithmetic the view will do, rather than
+        # by inventing a cap, so the limit stays exactly "the calendar can
+        # represent it" and never quietly rules out a legitimate long event.
+        start = cleaned.get(NewEventForm.Keys.START_TIME)
+        if start is not None and hours is not None and minutes is not None:
+            try:
+                start.replace(tzinfo=None) + datetime.timedelta(minutes=hours * 60 + minutes)
+            except (OverflowError, OSError, ValueError):
+                raise ValidationError(
+                    "That length runs off the end of the calendar. Pick a shorter one."
+                )
+        return cleaned
+
     def clean_zipcode(self):
         data = self.cleaned_data[NewEventForm.Keys.ZIP_CODE]
         # Zip code is not always necessary
@@ -255,16 +394,24 @@ class NewEventForm(forms.Form):
         if not self.is_valid():
             return None
         formData = self.cleaned_data
-        timezoneStr = formData[NewEventForm.Keys.TIMEZONE]
+        # No longer a form field - the chapter zone for a new event, the
+        # event's own stored zone for an edit. See eventZoneName().
+        timezoneStr = self.eventZoneName()
         start: datetime.datetime = formData[NewEventForm.Keys.START_TIME]
-        end: datetime.datetime = formData[NewEventForm.Keys.END_TIME]
-        # The start and end dates in the form appear to assume UTC time zone
+        # The start date in the form appears to assume UTC time zone
         # We need to force localize to the input timezone
         # BTW I hate timezones
         if start.tzinfo is not None:
             start = start.replace(tzinfo=None)
-        if end.tzinfo is not None:
-            end = end.replace(tzinfo=None)
+        # Derived from the length the user chose, on the naive wall clock and
+        # BEFORE any zone is attached. That ordering is deliberate: a "2h"
+        # event that straddles a DST change is two hours on the wall clock,
+        # which is what both the organiser and Action Network's picker mean by
+        # it. Adding the delta after localizing would instead make it two
+        # hours of elapsed time and shift the end by an hour on those two days
+        # a year. DateTimeWithAcceptedTimeZone stores wall time + zone for
+        # exactly this reason.
+        end = start + datetime.timedelta(minutes=self.totalDurationMinutes())
         eventType = formData[NewEventForm.Keys.EVENT_TYPE]
         zoomRequired = eventType in [ActionNetworkAutomation.ANTypes.HYBRID, ActionNetworkAutomation.ANTypes.VIRTUAL]
         eventInfo = EventAutomationDriver.EventInfo(
@@ -317,15 +464,6 @@ def acceptedZoneFor(storedZone: str) -> str | None:
     return _IANA_TO_ACCEPTED_ZONE.get(storedZone)
 
 
-# Minutes AN's date picker can actually represent (Full CRUD on Events plan
-# §4.4c / ActionNetworkAutomation.CLAUDE.md landmine #2): EditEventScreen's
-# _fillOutDatePicker only selects a <span class="minute"> whose text is one of
-# these four values and RAISES on anything else. Snapping the edit form to
-# this set - rather than letting AN silently round down - is what keeps AN,
-# Zoom and Google Calendar agreeing on the same event time after an edit.
-_QUARTER_HOUR_MINUTES = {0, 15, 30, 45}
-
-
 class EditEventForm(NewEventForm):
     """Edit an already-published PostedEvents row (Full CRUD on Events plan
     §4.4). Subclasses NewEventForm rather than duplicating it - create and
@@ -346,16 +484,58 @@ class EditEventForm(NewEventForm):
     # real field.
     timezoneWarning = forms.CharField(
         initial="""
-        Editing this event does not create a new one, but Action Network still
-        derives its calendar entry from the timezone and the physical location
-        together. If you change either the timezone or the address/city/state/
-        zip, double check the other still matches - otherwise Action Network's
-        listing will show the wrong time.
+        For an In Person event, Action Network reads the start time as local to the address on this event, while Zoom and Google Calendar use the timezone the event was published in.
+        Those agree for an address in that zone.
+        If you change the address, check it is still in the same timezone, or the same event will show different times in different places.
         """,
         widget=StaticTextWidget(),
         required=False,
-        label="Time Zone Warning",
+        label="Timezone and location",
     )
+
+    # A VIRTUAL event has no physical location, so the address block is dead
+    # space on its form.
+    LOCATION_FIELDS = (
+        NewEventForm.Keys.LOCATION_NAME,
+        NewEventForm.Keys.ADDRESS,
+        NewEventForm.Keys.CITY,
+        NewEventForm.Keys.STATE,
+        NewEventForm.Keys.COUNTRY,
+        NewEventForm.Keys.ZIP_CODE,
+    )
+    TIMEZONE_NOTICE_FIELD = "timezoneWarning"
+
+    @property
+    def irrelevantFieldNames(self) -> tuple[str, ...]:
+        """Names the template should render as hidden rows.
+
+        Mirrors exactly what the create templates' JS does off the eventType
+        dropdown, because the two forms should not disagree about what applies
+        to a given event type. That JS approach cannot be reused here -
+        eventType is disabled on an edit, so its `onchange` can never fire -
+        and it does not need to be: the type is fixed and known server-side.
+
+        The two rules are independent, which is why this is not one flat list:
+
+        * the address block goes away only for VIRTUAL (In Person and Hybrid
+          both have a real location);
+        * the timezone notice appears only for IN_PERSON, because it is only
+          true there. For VIRTUAL and HYBRID, ActionNetworkAutomation DOES set
+          AN's timezone dropdown (the guard at ActionNetworkAutomation.py:542),
+          so telling a Hybrid organiser that Echo does not send the timezone
+          would be flatly wrong.
+
+        Names stay in `fields` rather than being deleted - convertToEventInfo()
+        reads every location field unconditionally, so an unrendered input
+        posts nothing and would blank the stored values.
+        """
+        anTypes = ActionNetworkAutomation.ANTypes
+        hidden = []
+        if self._event.eventType == anTypes.VIRTUAL:
+            hidden.extend(self.LOCATION_FIELDS)
+        if self._event.eventType != anTypes.IN_PERSON:
+            hidden.append(self.TIMEZONE_NOTICE_FIELD)
+        return tuple(hidden)
 
     def __init__(self, *args, event: PostedEvents, **kwargs):
         # eventType is disabled below, and a disabled field's value comes from
@@ -372,6 +552,7 @@ class EditEventForm(NewEventForm):
         initial = self.initialFromEvent(event)
         initial.update(kwargs.pop("initial", None) or {})
         kwargs["initial"] = initial
+        self._event = event
         super().__init__(*args, **kwargs)
 
         # owner is "Never" editable per plan §4.4 - not merely out of scope for
@@ -404,26 +585,74 @@ class EditEventForm(NewEventForm):
         # key that nothing reads.
         del self.fields[NewEventForm.Keys.IGNORE_RESOLVEABLE_CONFLICTS]
 
-        # 15-minute snapping (plan §4.4c, see _QUARTER_HOUR_MINUTES above).
-        # NewEventForm's startTime/endTime widgets are declared as CLASS
-        # attributes on NewEventForm, but BaseForm.__init__ (called via
-        # super().__init__() above) already deep-copies base_fields into this
-        # instance's own self.fields - so widget.attrs on self.fields here are
-        # already instance-local and safe to edit in place. We still avoid
-        # ever touching NewEventForm.base_fields directly (see
-        # test_edit_event_form.py's proof that NewEventForm's own widgets are
-        # unchanged after instantiating this subclass).
-        for key in (NewEventForm.Keys.START_TIME, NewEventForm.Keys.END_TIME):
-            self.fields[key].widget.attrs["step"] = "900"
-            # step= alone is not enough: browsers vary in whether they enforce
-            # it on typed (as opposed to stepped) input, so clean_startTime /
-            # clean_endTime reject off-boundary times server-side regardless.
-            # Say so up front rather than letting the first save be the way
-            # the user finds out.
-            self.fields[key].help_text = (
-                "Must land on a 15-minute mark (:00, :15, :30 or :45). "
-                "Action Network's date picker cannot represent any other minute."
+        # NewEventForm hardcodes "(Central)" into this label because a new
+        # event is always published in the chapter zone. An existing row need
+        # not be, and a label naming the wrong clock is worse than no label -
+        # it invites the user to "correct" a time that was right. Name the
+        # zone the row is actually stored in, in AN's own readable wording
+        # ("Central", "Eastern") rather than the "US/*" alias.
+        self.fields[NewEventForm.Keys.START_TIME].label = (
+            f"Start time ({TZ_TO_AN_TZ[self.eventZoneName()]})"
+        )
+
+        # A row published before the duration inputs existed was built from a
+        # free end time, so its sub-hour remainder can be anything - 50
+        # minutes, or 20. Neither tidy option is acceptable: rejecting it
+        # strands the user on a value the form refuses to offer, and snapping
+        # it to the nearest choice would silently MOVE the event's end time
+        # during an edit that never touched it. Add the row's own remainder as
+        # an extra choice instead, so it round-trips unchanged and the user
+        # can still pick a standard length if they want one.
+        #
+        # Only the MINUTES field needs this. The hours side is a plain number
+        # with no maximum, so it already accepts any legacy span - including
+        # the multi-day ones, which arrive as 48h or 51h rather than a day
+        # count.
+        #
+        # self.fields is safe to mutate: BaseForm.__init__ (via super() above)
+        # already deep-copied base_fields, and ChoiceField.__deepcopy__ copies
+        # _choices too. We still never touch NewEventForm.base_fields - see
+        # test_edit_event_form.py's proof that the create form is unchanged
+        # after instantiating this subclass.
+        _, legacyMinutes = utils.splitDuration(EditEventForm.storedDurationMinutes(event))
+        minutesField = self.fields[NewEventForm.Keys.DURATION_MINUTES]
+        if legacyMinutes not in {int(value) for value, _ in minutesField.choices}:
+            minutesField.choices = sorted(
+                [*minutesField.choices, (legacyMinutes, str(legacyMinutes))],
+                key=lambda choice: int(choice[0]),
             )
+
+    @staticmethod
+    def storedDurationMinutes(event: PostedEvents) -> int:
+        """This row's length in WALL-CLOCK minutes, which is the unit the two
+        duration inputs are denominated in.
+
+        The distinction only bites across a DST change, and there it is the
+        difference between an edit being a no-op and an edit silently moving
+        the event. getStartLocalized()/getEndLocalized() come back as pytz
+        datetimes carrying *different* fixed-offset tzinfo objects either side
+        of a transition (CDT vs CST), so subtracting them aware converts to UTC
+        and yields ELAPSED time. convertToEventInfo then adds the number back
+        onto the naive wall clock. Mix the two and the arithmetic does not
+        round-trip: a stored 1:00 AM CDT -> 3:00 AM CST row (2 hours on the
+        wall, 3 elapsed) pre-filled as 3h, and saving it untouched pushed the
+        end out to 4:00 AM on Zoom, Google Calendar and Action Network.
+
+        Stripping tzinfo first makes both halves wall-clock, so an untouched
+        edit is a fixed point. Every row that does not straddle a transition is
+        unaffected - the two readings are identical.
+
+        Note the on-page duration (models.getDurationStr -> utils.formatDuration)
+        deliberately still reports ELAPSED time: that row really does occupy
+        three hours. So on those two days a year the list can read 3h while the
+        edit form reads 2h 0m. That is a real divergence and it is the correct
+        one - the form must agree with the arithmetic that will rebuild the
+        end, not with the prose.
+        """
+        return utils.durationMinutes(
+            event.getStartLocalized().replace(tzinfo=None),
+            event.getEndLocalized().replace(tzinfo=None),
+        )
 
     @staticmethod
     def initialFromEvent(event: PostedEvents) -> dict:
@@ -438,7 +667,17 @@ class EditEventForm(NewEventForm):
         IntegerField). Get any of these silently wrong and the edit form loads
         someone else's field into a blank slot instead of erroring.
         """
-        rawZip = (event.zip or "").strip()
+        # zip is a free CharField(max_length=10), which fits ZIP+4 exactly, but
+        # the form field is an IntegerField. int("78704-1234") raises, and this
+        # runs during form construction - so a single hyphenated row 500s the
+        # edit page on both GET and POST instead of loading. Keep the five-digit
+        # base (what clean_zipcode accepts, and all three integrations use)
+        # rather than blanking the field, which would quietly erase a stored
+        # value on the next save.
+        rawZip = (event.zip or "").strip().split("-")[0].strip()
+        durationHours, durationMinutes = utils.splitDuration(
+            EditEventForm.storedDurationMinutes(event)
+        )
         return {
             NewEventForm.Keys.TITLE: event.title,
             NewEventForm.Keys.DESCRIPTION: event.description,
@@ -448,46 +687,45 @@ class EditEventForm(NewEventForm):
             # strips tzinfo the same way before handing off to
             # DateTimeWithAcceptedTimeZone).
             NewEventForm.Keys.START_TIME: event.getStartLocalized().replace(tzinfo=None),
-            NewEventForm.Keys.END_TIME: event.getEndLocalized().replace(tzinfo=None),
-            # Normalized to an accepted alias (see acceptedZoneFor above) -
-            # event.timezone may be stored as the IANA name, which the
-            # ChoiceField would otherwise reject outright.
-            NewEventForm.Keys.TIMEZONE: acceptedZoneFor(event.timezone),
+            # The end is not a field any more - the form asks for a length and
+            # derives the end from it. __init__ above guarantees the minutes
+            # half is a valid choice even when the stored span is a legacy
+            # one, and the hours half has no maximum to exceed.
+            NewEventForm.Keys.DURATION_HOURS: durationHours,
+            NewEventForm.Keys.DURATION_MINUTES: durationMinutes,
+            # No TIMEZONE key: the zone is not an input on either form. The
+            # row's stored zone is carried by eventZoneName() instead, which
+            # is what convertToEventInfo reads.
             NewEventForm.Keys.INSTRUCTIONS: event.instructions,
             NewEventForm.Keys.LOCATION_NAME: event.locationName,
             NewEventForm.Keys.ADDRESS: event.streetAddress,
             NewEventForm.Keys.CITY: event.city,
             NewEventForm.Keys.STATE: event.state,
             NewEventForm.Keys.COUNTRY: event.country,
-            NewEventForm.Keys.ZIP_CODE: int(rawZip) if rawZip else None,
+            NewEventForm.Keys.ZIP_CODE: int(rawZip) if rawZip.isdigit() else None,
         }
 
-    def _cleanQuarterHour(self, key: str, label: str):
-        value = self.cleaned_data[key]
-        if value.minute not in _QUARTER_HOUR_MINUTES or value.second != 0 or value.microsecond != 0:
-            raise ValidationError(
-                f"{label} time must be on a 15-minute boundary (:00, :15, :30 or :45) - "
-                "Action Network cannot store other times."
-            )
-        return value
+    def eventZoneName(self) -> str:
+        """This row's own stored zone, not the chapter default.
 
-    def clean_startTime(self):
-        return self._cleanQuarterHour(NewEventForm.Keys.START_TIME, "Start")
+        An edit must never move an event to another clock as a side effect of
+        changing something else, so the zone the row was published in wins.
+        acceptedZoneFor normalizes the IANA spelling the column may hold back
+        to the alias TZ_TO_AN_TZ / TZ_TO_ZOOM_TZ require; it returns None for a
+        zone Echo does not handle, but the view refuses to open the form at all
+        in that case (_editBlockedReason in eventViews.py), so the fallback
+        here is unreachable defence rather than a silent substitution.
+        """
+        return acceptedZoneFor(self._event.timezone) or CHAPTER_ACCEPTED_ZONE
 
-    def clean_endTime(self):
-        return self._cleanQuarterHour(NewEventForm.Keys.END_TIME, "End")
-
-    def clean(self):
-        # NewEventForm never checks this itself (EventAutomationDriver.
-        # publishEvent does, but only after the Selenium/Zoom/gCal calls have
-        # already started) - added here, not on NewEventForm, so the create
-        # flow's pinned behaviour is untouched.
-        cleaned = super().clean()
-        start = cleaned.get(NewEventForm.Keys.START_TIME)
-        end = cleaned.get(NewEventForm.Keys.END_TIME)
-        if start is not None and end is not None and end <= start:
-            raise ValidationError("End time must be after start time.")
-        return cleaned
+    # No clean() checking end > start, and no clean_endTime. Both used to live
+    # here because the create form did not validate either one. Asking for a
+    # length instead makes both unrepresentable: the end is derived from the
+    # start, so it cannot precede it, and it lands on the same 15-minute grid
+    # as whatever clean_startTime (now on NewEventForm) let through. The one
+    # bad length the two inputs CAN express, 0h 0m, is caught by
+    # NewEventForm.clean(). Do not reinstate them against form input that
+    # cannot produce the failure.
 
 
 class ApproveDelegatedEventForm(forms.Form):

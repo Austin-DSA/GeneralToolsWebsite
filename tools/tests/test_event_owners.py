@@ -57,9 +57,11 @@ def eventFormData(ownerName):
         "title": "Reading Group",
         "description": "Chapter reading group",
         "eventType": "1",  # VIRTUAL
-        "timezone": "US/Central",  # the form's choices are US/* aliases, not IANA names
+        # No timezone key - the form does not ask for one any more.
         "startTime": "2030-07-01T18:00",
-        "endTime": "2030-07-01T19:00",
+        # Length is two inputs; the form derives the end from their sum.
+        "durationHours": "1",
+        "durationMinutes": "0",
         "instructions": "Zoom link to follow",
         "city": "Austin",
         "state": "TX",

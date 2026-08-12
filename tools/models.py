@@ -197,6 +197,23 @@ class PostedEvents(models.Model):
     def getEndLocalizedStr(self) -> str:
         return self.getEndLocalized().strftime(utils.DATE_TIME_FORMAT)
 
+    def getStartReadableStr(self) -> str:
+        """On-page start time - see utils.formatEventDateTime. The precise
+        getStartLocalizedStr is kept for emails and anywhere an unambiguous
+        absolute stamp beats a readable one."""
+        return utils.formatEventDateTime(self.getStartLocalized())
+
+    def getEndReadableStr(self) -> str:
+        return utils.formatEventDateTime(self.getEndLocalized())
+
+    def getDurationStr(self) -> str:
+        """How long this event runs ("1h 30m"), or "" if the stored end is not
+        after the stored start. Localizing both sides rather than subtracting
+        the raw UTC columns is deliberate: it is the same instant either way,
+        but it keeps this method honest if the columns ever differ in
+        awareness."""
+        return utils.formatDuration(self.getStartLocalized(), self.getEndLocalized())
+
     def getUpdatedAtLocalizedStr(self) -> str:
         """The "last edited" stamp in the EVENT's timezone, not the server's.
 
@@ -332,6 +349,17 @@ class DelegatedEvents(models.Model):
 
     def getEndLocalizedStr(self) -> str:
         return self.getEndLocalized().strftime(utils.DATE_TIME_FORMAT)
+
+    # Same three display helpers as PostedEvents, duplicated because the two
+    # models already duplicate the whole localization block above them.
+    def getStartReadableStr(self) -> str:
+        return utils.formatEventDateTime(self.getStartLocalized())
+
+    def getEndReadableStr(self) -> str:
+        return utils.formatEventDateTime(self.getEndLocalized())
+
+    def getDurationStr(self) -> str:
+        return utils.formatDuration(self.getStartLocalized(), self.getEndLocalized())
 
     def getStartLocalized(self) -> datetime.datetime:
         utcTime = self.start
