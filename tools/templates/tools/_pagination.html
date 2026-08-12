@@ -1,0 +1,45 @@
+{% comment %}
+Shared pager for the paginated list views. Include it directly after the
+table, inside the same .page-card:
+
+    {% include "tools/_pagination.html" %}
+
+Reads only what MultipleObjectMixin already puts in the context
+(is_paginated, page_obj, paginator), so it needs no per-view wiring beyond
+setting paginate_by.
+
+Renders nothing at all when there is only one page - a pager under a
+five-row table is noise.
+
+Deliberately First/Prev/Next/Last with a "Page X of Y" marker rather than a
+strip of numbered page links. At this data scale (a chapter's events) the
+numbered strip buys nothing and costs the elision logic that makes pagers
+render wrong. Revisit if a list ever runs to dozens of pages.
+
+Links are plain ?page=N because neither list takes any other query
+parameter. If a filter or search box is ever added to one of these pages,
+this partial has to carry the rest of the querystring through or paging will
+silently drop the filter - Django 5.1's {% querystring %} tag is the fix.
+{% endcomment %}
+{% if is_paginated %}
+<nav class="pagination" aria-label="Pagination">
+  <span class="pagination-summary">
+    Showing {{ page_obj.start_index }}-{{ page_obj.end_index }} of {{ paginator.count }}
+  </span>
+  {% if page_obj.has_previous %}
+    <a class="pagination-link" href="?page=1">&laquo; First</a>
+    <a class="pagination-link" href="?page={{ page_obj.previous_page_number }}">Previous</a>
+  {% else %}
+    <span class="pagination-disabled">&laquo; First</span>
+    <span class="pagination-disabled">Previous</span>
+  {% endif %}
+  <span class="pagination-current" aria-current="page">Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+  {% if page_obj.has_next %}
+    <a class="pagination-link" href="?page={{ page_obj.next_page_number }}">Next</a>
+    <a class="pagination-link" href="?page={{ paginator.num_pages }}">Last &raquo;</a>
+  {% else %}
+    <span class="pagination-disabled">Next</span>
+    <span class="pagination-disabled">Last &raquo;</span>
+  {% endif %}
+</nav>
+{% endif %}

@@ -30,6 +30,23 @@
     {% if form.non_field_errors %}
     <div class="alert alert-error">{{ form.non_field_errors }}</div>
     {% endif %}
+    {% comment %} Owner is not a form field at all - EditEventForm deletes it,
+    because "who owns this event" is permanently not editable here rather than
+    merely out of scope for now. It is still shown, as static text in the same
+    position the create form puts it and wearing the same locked styling as
+    eventType below: a field you cannot change is easier to accept than a
+    field that silently vanished. There is no input here, so there is nothing
+    to POST and nothing to validate. {% endcomment %}
+    <div class="form-row form-row-locked" data-field="owner">
+      <label>Owner <span class="badge badge-locked">Locked</span></label>
+      <span class="form-field-static">{{ event.owner.name|default:"(none)" }}</span>
+      <div class="form-help">
+        The owner cannot be changed after an event is published. The owner decides who is allowed to publish and approve
+        for this event, so moving it would re-point those permissions at a different group of people after the fact.
+        To move an event to a different owner, cancel it and publish a new one.
+      </div>
+    </div>
+
     {% for field in form %}
     {% if field.field.widget.input_type == "checkbox" %}
     <div class="form-row form-row-checkbox" data-field="{{ field.name }}">
@@ -37,16 +54,31 @@
       {% if field.help_text %}<div class="form-help">{{ field.help_text }}</div>{% endif %}
       {% if field.errors %}<div class="form-errors">{{ field.errors }}</div>{% endif %}
     </div>
+    {% elif field.field.disabled %}
+    {% comment %} Any disabled field, driven off field.field.disabled rather
+    than a hardcoded name, so a field disabled in forms.py later cannot end up
+    rendered as though it were editable. The greyed-out look comes from
+    .form-field:disabled in _forms.css - without it .form-field's bg-white
+    overrides the browser default and a locked control looks editable. {% endcomment %}
+    <div class="form-row form-row-locked" data-field="{{ field.name }}">
+      <label for="{{ field.id_for_label }}">{{ field.label }} <span class="badge badge-locked">Locked</span></label>
+      {{ field }}
+      {% if field.name == "eventType" %}
+      <div class="form-help">
+        The event type (In Person / Virtual / Hybrid) cannot be changed here. Switching it would add or remove a Zoom
+        meeting, which is a different operation from editing an event: Echo would have to create or delete a meeting and
+        then add or strip the join link on both Action Network and Google Calendar. Publish a new event instead.
+      </div>
+      {% elif field.help_text %}
+      <div class="form-help">{{ field.help_text }}</div>
+      {% endif %}
+      {% if field.errors %}<div class="form-errors">{{ field.errors }}</div>{% endif %}
+    </div>
     {% else %}
     <div class="form-row" data-field="{{ field.name }}">
       {{ field.label_tag }}
       {{ field }}
-      {% if field.name == "eventType" %}
-      {% comment %} eventType is rendered disabled by Django - this is a deliberate
-      boundary, not a broken control, so say so rather than leaving a
-      greyed-out dropdown unexplained. {% endcomment %}
-      <div class="form-help">Event type (In Person / Virtual / Hybrid) can't be changed here yet. Adding or removing a Zoom meeting for this event is a separate job, not part of this edit.</div>
-      {% endif %}
+      {% if field.help_text %}<div class="form-help">{{ field.help_text }}</div>{% endif %}
       {% if field.errors %}<div class="form-errors">{{ field.errors }}</div>{% endif %}
     </div>
     {% endif %}

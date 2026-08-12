@@ -220,6 +220,97 @@ class EditEventUneditableRowTests(EditEventFixtureMixin, TestCase):
 
 
 @fastHashing
+class EditEventLockedFieldRenderingTests(EditEventFixtureMixin, TestCase):
+    """Fields that cannot be changed must LOOK unchangeable and say why.
+
+    The server-side guarantees are pinned elsewhere (owner is deleted from the
+    form; eventType is disabled, so Django ignores what is POSTed - see
+    test_event_type_cannot_be_changed_by_posting_a_different_value). This suite
+    covers the other half: a locked control that renders identically to an
+    editable one reads as a broken page, and a user who cannot see WHY a field
+    is locked has no way to find the operation that does what they wanted.
+    """
+
+    def setUp(self):
+        self.buildCast()
+        self.loginAs(self.authorizer)
+
+    def getForm(self):
+        with demoMode():
+            return self.client.get(self.editUrl())
+
+    def test_owner_is_shown_read_only_rather_than_omitted(self):
+        """EditEventForm deletes owner outright, so there is no widget to
+        disable - the template renders it as static text instead. Dropping it
+        silently would leave the edit form unable to answer "who owns this",
+        which is the very thing that decides who may edit it."""
+        response = self.getForm()
+        self.assertNotIn("owner", response.context["form"].fields)
+        self.assertContains(response, 'data-field="owner"')
+        self.assertContains(response, self.owner.name)
+        self.assertContains(response, "form-field-static")
+
+    def test_owner_row_has_no_input_to_post(self):
+        """Read-only here means "no form control at all", not "an input the
+        server happens to ignore"."""
+        response = self.getForm()
+        ownerRow = response.content.decode().split('data-field="owner"')[1].split("</div>")[0]
+        self.assertNotIn("<input", ownerRow)
+        self.assertNotIn("<select", ownerRow)
+
+    def test_locked_fields_carry_the_locked_styling_and_badge(self):
+        response = self.getForm()
+        self.assertContains(response, "form-row-locked")
+        self.assertContains(response, "badge-locked")
+        # Owner and eventType, and nothing else, are locked on this form.
+        self.assertEqual(response.content.decode().count("badge-locked"), 2)
+
+    def test_event_type_renders_as_a_disabled_control(self):
+        """disabled=True is the security property; this asserts the browser is
+        actually told about it, which is what makes .form-field:disabled apply
+        and stop the control looking editable."""
+        response = self.getForm()
+        self.assertTrue(response.context["form"].fields["eventType"].disabled)
+        eventTypeRow = response.content.decode().split('data-field="eventType"')[1].split("</select>")[0]
+        self.assertIn("disabled", eventTypeRow)
+        self.assertIn("form-row-locked", response.content.decode().split('data-field="eventType"')[0][-120:])
+
+    def test_each_locked_field_explains_why_it_is_locked(self):
+        response = self.getForm()
+        self.assertContains(response, "The owner cannot be changed after an event is published")
+        self.assertContains(response, "The event type (In Person / Virtual / Hybrid) cannot be changed here")
+
+    def test_the_locked_treatment_follows_the_disabled_flag_not_a_field_name(self):
+        """The template branches on field.field.disabled, so disabling a
+        different field in forms.py later cannot leave it rendering as though
+        it were still editable."""
+        response = self.getForm()
+        body = response.content.decode()
+        for name, field in response.context["form"].fields.items():
+            if field.disabled:
+                marker = f'data-field="{name}"'
+                self.assertIn(marker, body)
+                rowStart = body.index(marker)
+                self.assertIn("form-row-locked", body[max(0, rowStart - 120):rowStart])
+
+    def test_the_fifteen_minute_time_constraint_is_stated_before_it_is_enforced(self):
+        """clean_startTime rejects off-boundary times. Without help text the
+        first time a user learns that is a validation error on save."""
+        response = self.getForm()
+        self.assertContains(response, "Must land on a 15-minute mark")
+        self.assertContains(response, 'step="900"')
+
+    def test_editable_fields_are_not_marked_locked(self):
+        response = self.getForm()
+        body = response.content.decode()
+        for name in ("title", "description", "locationName", "startTime", "timezone"):
+            marker = f'data-field="{name}"'
+            self.assertIn(marker, body)
+            rowStart = body.index(marker)
+            self.assertNotIn("form-row-locked", body[max(0, rowStart - 120):rowStart])
+
+
+@fastHashing
 class EditEventPreviewTests(EditEventFixtureMixin, TestCase):
     def setUp(self):
         self.buildCast()

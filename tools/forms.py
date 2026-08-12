@@ -415,6 +415,15 @@ class EditEventForm(NewEventForm):
         # unchanged after instantiating this subclass).
         for key in (NewEventForm.Keys.START_TIME, NewEventForm.Keys.END_TIME):
             self.fields[key].widget.attrs["step"] = "900"
+            # step= alone is not enough: browsers vary in whether they enforce
+            # it on typed (as opposed to stepped) input, so clean_startTime /
+            # clean_endTime reject off-boundary times server-side regardless.
+            # Say so up front rather than letting the first save be the way
+            # the user finds out.
+            self.fields[key].help_text = (
+                "Must land on a 15-minute mark (:00, :15, :30 or :45). "
+                "Action Network's date picker cannot represent any other minute."
+            )
 
     @staticmethod
     def initialFromEvent(event: PostedEvents) -> dict:

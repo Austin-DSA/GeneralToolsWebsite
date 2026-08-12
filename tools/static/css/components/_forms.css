@@ -25,6 +25,33 @@
 .form-row textarea:not(.form-field):focus {
   @apply outline-none border-primary ring-2 ring-primary/20;
 }
+/* Disabled controls. Without this they are nearly indistinguishable from
+   editable ones: .form-field sets an explicit bg-white, which overrides the
+   browser's default grey-out for :disabled. A locked field that looks
+   editable reads as a bug, so restate the disabled look ourselves. Covers
+   both the .form-field widgets and the bare contrib-form widgets handled
+   above. */
+.form-field:disabled,
+.form-row input:disabled,
+.form-row select:disabled,
+.form-row textarea:disabled {
+  @apply bg-neutral-100 border-neutral-200 text-secondary cursor-not-allowed;
+}
+/* Locked rows (see .badge-locked): a field deliberately not editable here,
+   as opposed to one that is merely empty. The left rule is what makes the
+   group scannable without reading every help string. */
+.form-row-locked {
+  @apply border-l-2 border-neutral-200 pl-3;
+}
+.form-row-locked label {
+  @apply flex items-center gap-2;
+}
+/* Static stand-in for a locked field with no real control to disable (owner
+   is deleted from the form entirely, not just disabled - see EditEventForm).
+   Matches the disabled look above so the two read as one category. */
+.form-field-static {
+  @apply block w-full max-w-xl rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 text-secondary;
+}
 .form-errors {
   @apply text-danger text-sm;
 }

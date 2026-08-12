@@ -33,6 +33,21 @@ from .models import *
 
 logger = logging.getLogger(__name__)
 
+# Rows per page on the two event list views. Both lists were previously
+# unbounded, so every published event in chapter history rendered on one page
+# - and PostedEventListView additionally runs an authorizers query per row to
+# decide the Edit link, so the query count grew with the table too.
+#
+# Both views also set an explicit `ordering`. That is not cosmetic: paginating
+# an unordered queryset is undefined - SQLite is free to return rows in a
+# different order per query, so the same row can appear on two pages while
+# another is never shown at all. Django raises UnorderedObjectListWarning for
+# exactly this. Each ordering ends in "-id" because the leading column is not
+# unique (two events can start at the same minute); without a unique
+# tie-break the order within a tie is still arbitrary and the same page-
+# straddling bug survives at a smaller scale.
+EVENTS_PER_PAGE = 25
+
 # MARK: Detail and List View
 
 class DelegatedEventDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
@@ -44,6 +59,11 @@ class DelegatedEventListView(LoginRequiredMixin, PermissionRequiredMixin,ListVie
     permission_required = VIEW_DELEGATED_EVENTS
     model = DelegatedEvents
     template_name = "tools/delegated-events/list.html"
+    paginate_by = EVENTS_PER_PAGE
+    # Newest request first: this is a review queue, and the thing you came to
+    # find is almost always the one that just arrived. See EVENTS_PER_PAGE for
+    # why the -id tie-break is not optional.
+    ordering = ["-dateCreated", "-id"]
 
     def get_context_data(self, **kwargs):
         # The approve page layers two checks this list's permission doesn't
@@ -74,6 +94,12 @@ class PostedEventListView(LoginRequiredMixin, PermissionRequiredMixin, ListView)
     permission_required = VIEW_PUBLISHED_EVENTS
     model = PostedEvents
     template_name = "tools/events/list.html"
+    paginate_by = EVENTS_PER_PAGE
+    # Latest event first. Not dateCreated: the question this page answers is
+    # "what is coming up / what just happened", which is about when the event
+    # runs, not when someone typed it in. See EVENTS_PER_PAGE for the -id
+    # tie-break.
+    ordering = ["-start", "-id"]
 
     def get_queryset(self):
         # _editability touches event.owner for every row; without this the

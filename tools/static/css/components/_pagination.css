@@ -1,0 +1,29 @@
+/* Pager for the paginated list views (Published Events, Delegated Events).
+   Rendered by tools/templates/tools/_pagination.html - keep the two in step.
+
+   Sits after _tables.css in the import order because it is only ever used
+   directly under a .data-table and inherits nothing from it; ordering here is
+   about reading order, not cascade weight. */
+.pagination {
+  @apply flex flex-wrap items-center gap-2 pt-4;
+}
+/* The "Showing 1-25 of 130" line. Kept in the same flex row on wide screens
+   and wrapping above the links on narrow ones. */
+.pagination-summary {
+  @apply text-sm text-secondary mr-auto;
+}
+.pagination-link {
+  @apply inline-block rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-dark no-underline;
+}
+.pagination-link:hover {
+  @apply border-primary text-primary;
+}
+/* Current page: a non-link marker, so it must not look clickable. */
+.pagination-current {
+  @apply inline-block rounded-lg border border-primary bg-primary px-3 py-1.5 text-sm font-semibold text-white;
+}
+/* First/last page - rendered as a span, not an <a>, so there is no dead link
+   to click. Greyed to match the disabled form controls in _forms.css. */
+.pagination-disabled {
+  @apply inline-block rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-1.5 text-sm text-secondary cursor-not-allowed;
+}
