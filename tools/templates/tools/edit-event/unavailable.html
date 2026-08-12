@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% load navigation_tags %}
+{% block breadcrumbs %}{% url 'event-detail' event.id as parentToolUrl %}{% breadcrumbs parentLabel=event.title parentUrl=parentToolUrl currentLabel="Edit" %}{% endblock breadcrumbs %}
+{% block page_content %}
+<div class="page-card max-w-2xl">
+  <h1 class="page-title">Editing isn't turned on yet</h1>
+  <div class="alert alert-info">
+    Editing a published event is not available on this server yet. The Action Network half of the update - pushing a change back to an already-published Action Network event - is still being built.
+  </div>
+  <p class="py-3"><a class="btn btn-secondary" href="{% url 'event-detail' event.id %}">Back to event</a></p>
+</div>
+{% endblock page_content %}

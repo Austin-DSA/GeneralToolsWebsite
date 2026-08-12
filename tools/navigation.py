@@ -140,6 +140,8 @@ ROUTE_NAME_TO_DOMAIN_SLUG = {
     # Events: detail/review/sub pages
     "approve-delegated-event": "events",
     "event-detail": "events",
+    "event-edit": "events",
+    "event-edit-confirm": "events",        # POST-only action - mapped for completeness
     "delegated-event-detail": "events",
     "manage-event-owner": "events",
     "create-event-owner": "events",

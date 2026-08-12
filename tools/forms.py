@@ -12,11 +12,11 @@ from django.db.models import Count, Q
 from django.utils.translation import gettext_lazy as _
 from django.utils.safestring import mark_safe
 
-from .timezones import DateTimeWithAcceptedTimeZone, TZ_TO_AN_TZ
+from .timezones import DateTimeWithAcceptedTimeZone, TZ_TO_AN_TZ, TZ_TO_ZOOM_TZ
 from .EventAutomation import EventAutomationDriver, ActionNetworkAutomation
 
 from . import permissions
-from .models import User, EventOwners, AccessRequests, LinkTree, LinkTreeItem, QRCode
+from .models import User, EventOwners, AccessRequests, LinkTree, LinkTreeItem, QRCode, PostedEvents
 
 STATES = [
     "AL",
@@ -283,7 +283,204 @@ class NewEventForm(forms.Form):
             eventType=eventType
         )
         return eventInfo
-    
+
+
+# NewEventForm.timezone is a ChoiceField offering only the four US/* aliases
+# in TZ_TO_AN_TZ (tools/timezones.py) - but PostedEvents.timezone is a free
+# CharField, and DateTimeWithAcceptedTimeZone accepts anything in
+# pytz.all_timezones_set. A row can legitimately hold the IANA spelling (e.g.
+# "America/Chicago") instead of the alias the form offers ("US/Central") -
+# these are the SAME IANA tzdata entry under two names, but the ChoiceField
+# only recognizes the alias spelling as a valid choice. Found while wiring the
+# edit view: without this, initialFromEvent below hands such a row's zone
+# straight to the ChoiceField, which doesn't offer it - the field renders with
+# nothing selected, and any submit fails "Select a valid choice", for a
+# reason the user has no way to act on.
+#
+# Derived from TZ_TO_ZOOM_TZ (whose values are exactly the IANA names for
+# those four aliases) rather than hand-written, so it cannot drift out of
+# step if a fifth zone is ever added there.
+_IANA_TO_ACCEPTED_ZONE = {iana: alias for alias, iana in TZ_TO_ZOOM_TZ.items()}
+
+
+def acceptedZoneFor(storedZone: str) -> str | None:
+    """Normalize any zone name PostedEvents.timezone might hold to one of the
+    four aliases NewEventForm.timezone's ChoiceField actually offers.
+
+    Returns None - never a default - when the stored zone maps to neither an
+    accepted alias nor a known IANA equivalent. Substituting a default here
+    would silently move the event to a different, wrong zone; a caller that
+    can't resolve a zone must refuse to proceed rather than guess.
+    """
+    if storedZone in TZ_TO_AN_TZ:
+        return storedZone
+    return _IANA_TO_ACCEPTED_ZONE.get(storedZone)
+
+
+# Minutes AN's date picker can actually represent (Full CRUD on Events plan
+# §4.4c / ActionNetworkAutomation.CLAUDE.md landmine #2): EditEventScreen's
+# _fillOutDatePicker only selects a <span class="minute"> whose text is one of
+# these four values and RAISES on anything else. Snapping the edit form to
+# this set - rather than letting AN silently round down - is what keeps AN,
+# Zoom and Google Calendar agreeing on the same event time after an edit.
+_QUARTER_HOUR_MINUTES = {0, 15, 30, 45}
+
+
+class EditEventForm(NewEventForm):
+    """Edit an already-published PostedEvents row (Full CRUD on Events plan
+    §4.4). Subclasses NewEventForm rather than duplicating it - create and
+    edit share almost every field; only the differences below exist, and they
+    are each a deliberate decision from the plan, not an oversight.
+    """
+
+    # Overrides NewEventForm.timezoneWarning, not deletes it: the underlying
+    # point - timezone and physical location have to agree or Action
+    # Network's calendar entry will be wrong - still applies on an edit. But
+    # NewEventForm's copy is written for someone filling out a brand new
+    # event ("When CREATING an In Person event...") and its second half is
+    # create-time-only advice (typing '-' into the location fields to hide a
+    # secret address before it's ever been published anywhere). Neither line
+    # is actionable on an edit, so the field is reworded here rather than
+    # left showing instructions for a step that already happened. Still a
+    # StaticTextWidget / required=False - it stays a non-input notice, not a
+    # real field.
+    timezoneWarning = forms.CharField(
+        initial="""
+        Editing this event does not create a new one, but Action Network still
+        derives its calendar entry from the timezone and the physical location
+        together. If you change either the timezone or the address/city/state/
+        zip, double check the other still matches - otherwise Action Network's
+        listing will show the wrong time.
+        """,
+        widget=StaticTextWidget(),
+        required=False,
+        label="Time Zone Warning",
+    )
+
+    def __init__(self, *args, event: PostedEvents, **kwargs):
+        # eventType is disabled below, and a disabled field's value comes from
+        # `initial`, never from POST data - so the caller MUST supply the
+        # event's real stored eventType via initial or the field would render
+        # (and silently coerce to) the field's own class-level default instead
+        # of what's actually stored. Making `event` a required kwarg here,
+        # and building initial from it ourselves, makes that impossible to
+        # get wrong - the caller cannot construct this form without ever
+        # naming the event, and the correct initial value follows
+        # automatically regardless of whether the caller also passes its own
+        # `initial` (e.g. the GET view path does, the POST path does not -
+        # both must still get the right eventType).
+        initial = self.initialFromEvent(event)
+        initial.update(kwargs.pop("initial", None) or {})
+        kwargs["initial"] = initial
+        super().__init__(*args, **kwargs)
+
+        # owner is "Never" editable per plan §4.4 - not merely out of scope for
+        # v1 like eventType below, but permanently undefined: there is no
+        # meaning for "who re-authorizes this event" or "does the old owner's
+        # authorizer list still apply" once an owner changes. Delete the field
+        # outright rather than disable it. convertToEventInfo() (NewEventForm)
+        # never reads Keys.OWNER, so nothing downstream needs to change.
+        del self.fields[NewEventForm.Keys.OWNER]
+
+        # eventType is v2 scope (plan §4.4): switching In Person <-> Virtual/
+        # Hybrid is a create/delete disguised as an update (it mints or drops
+        # a Zoom meeting and adds/removes the AN virtual-link fields), not a
+        # real edit. The field stays RENDERED so the user can see what the
+        # event currently is, but `disabled=True` is the actual security
+        # property, not a UI hint: Django's disabled fields ignore whatever
+        # value was POSTed and always use `initial` instead, so a crafted POST
+        # naming a different eventType cannot change it no matter what the
+        # client renders or sends. Because convertToEventInfo() still reads
+        # this field (to derive zoomRequired), it must stay present - deleting
+        # it like `owner` above would break that read.
+        self.fields[NewEventForm.Keys.EVENT_TYPE].disabled = True
+
+        # The edit preview does not run a conflict dry run in this phase (that
+        # stays unresolved future work per the plan) - a flag promising to
+        # publish past a conflict we never checked for would be a lie to the
+        # user, so it is removed rather than left inert. Keep the existing
+        # misspelling ("...Conflics") - it is the live NewEventForm field
+        # name, and "fixing" it here would just create a second, different
+        # key that nothing reads.
+        del self.fields[NewEventForm.Keys.IGNORE_RESOLVEABLE_CONFLICTS]
+
+        # 15-minute snapping (plan §4.4c, see _QUARTER_HOUR_MINUTES above).
+        # NewEventForm's startTime/endTime widgets are declared as CLASS
+        # attributes on NewEventForm, but BaseForm.__init__ (called via
+        # super().__init__() above) already deep-copies base_fields into this
+        # instance's own self.fields - so widget.attrs on self.fields here are
+        # already instance-local and safe to edit in place. We still avoid
+        # ever touching NewEventForm.base_fields directly (see
+        # test_edit_event_form.py's proof that NewEventForm's own widgets are
+        # unchanged after instantiating this subclass).
+        for key in (NewEventForm.Keys.START_TIME, NewEventForm.Keys.END_TIME):
+            self.fields[key].widget.attrs["step"] = "900"
+
+    @staticmethod
+    def initialFromEvent(event: PostedEvents) -> dict:
+        """The form's ``initial`` dict for editing ``event``. Called both by
+        __init__ (so the eventType initial value can never be forgotten - see
+        above) and directly by the view to pre-fill the GET form.
+
+        Three field renames between the model and NewEventForm are the
+        easiest thing to get wrong here: model `streetAddress` -> form
+        `address`, model `zip` -> form `zipcode` (also an int/str conversion -
+        the model stores zip as a CharField, the form field is an
+        IntegerField). Get any of these silently wrong and the edit form loads
+        someone else's field into a blank slot instead of erroring.
+        """
+        rawZip = (event.zip or "").strip()
+        return {
+            NewEventForm.Keys.TITLE: event.title,
+            NewEventForm.Keys.DESCRIPTION: event.description,
+            NewEventForm.Keys.EVENT_TYPE: event.eventType,
+            # Naive local wall time - matches what NewEventForm's own
+            # startTime/endTime fields expect (see convertToEventInfo, which
+            # strips tzinfo the same way before handing off to
+            # DateTimeWithAcceptedTimeZone).
+            NewEventForm.Keys.START_TIME: event.getStartLocalized().replace(tzinfo=None),
+            NewEventForm.Keys.END_TIME: event.getEndLocalized().replace(tzinfo=None),
+            # Normalized to an accepted alias (see acceptedZoneFor above) -
+            # event.timezone may be stored as the IANA name, which the
+            # ChoiceField would otherwise reject outright.
+            NewEventForm.Keys.TIMEZONE: acceptedZoneFor(event.timezone),
+            NewEventForm.Keys.INSTRUCTIONS: event.instructions,
+            NewEventForm.Keys.LOCATION_NAME: event.locationName,
+            NewEventForm.Keys.ADDRESS: event.streetAddress,
+            NewEventForm.Keys.CITY: event.city,
+            NewEventForm.Keys.STATE: event.state,
+            NewEventForm.Keys.COUNTRY: event.country,
+            NewEventForm.Keys.ZIP_CODE: int(rawZip) if rawZip else None,
+        }
+
+    def _cleanQuarterHour(self, key: str, label: str):
+        value = self.cleaned_data[key]
+        if value.minute not in _QUARTER_HOUR_MINUTES or value.second != 0 or value.microsecond != 0:
+            raise ValidationError(
+                f"{label} time must be on a 15-minute boundary (:00, :15, :30 or :45) - "
+                "Action Network cannot store other times."
+            )
+        return value
+
+    def clean_startTime(self):
+        return self._cleanQuarterHour(NewEventForm.Keys.START_TIME, "Start")
+
+    def clean_endTime(self):
+        return self._cleanQuarterHour(NewEventForm.Keys.END_TIME, "End")
+
+    def clean(self):
+        # NewEventForm never checks this itself (EventAutomationDriver.
+        # publishEvent does, but only after the Selenium/Zoom/gCal calls have
+        # already started) - added here, not on NewEventForm, so the create
+        # flow's pinned behaviour is untouched.
+        cleaned = super().clean()
+        start = cleaned.get(NewEventForm.Keys.START_TIME)
+        end = cleaned.get(NewEventForm.Keys.END_TIME)
+        if start is not None and end is not None and end <= start:
+            raise ValidationError("End time must be after start time.")
+        return cleaned
+
+
 class ApproveDelegatedEventForm(forms.Form):
     class Keys:
         APPROVE = "approve"

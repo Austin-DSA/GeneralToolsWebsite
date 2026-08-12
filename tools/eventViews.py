@@ -13,13 +13,21 @@ from django.views.generic.detail import DetailView
 from django.views.generic.list import ListView
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 
+import settings
+
 from .EventAutomation import EventAutomationDriver
 from .SecretManager import SecretManager
-from .forms import NewEventForm, ApproveDelegatedEventForm
+from .forms import NewEventForm, EditEventForm, ApproveDelegatedEventForm, acceptedZoneFor
 from .EmailApi import EmailApi
 from .permissions import *
-from .tasks import publishEventJob
+# _userCanActOnPostedEvent is imported rather than reimplemented here on
+# purpose: the Huey worker re-checks authorization at run time with that exact
+# function (tasks._revalidateJobAuthorization), and a view-side copy of the
+# same rule is a copy that will eventually drift out of agreement with the
+# check that actually protects the publish.
+from .tasks import publishEventJob, _userCanActOnPostedEvent
 from .timezones import DateTimeWithAcceptedTimeZone
+from . import eventDiff
 import dataclasses
 from .models import *
 
@@ -52,10 +60,39 @@ class PostedEventDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailV
     model = PostedEvents
     template_name = "tools/events/details.html"
 
+    def get_context_data(self, **kwargs):
+        # Viewing and editing are different rights, so the Edit button is
+        # decided per-viewer here rather than by the template guessing from
+        # permissions alone (owner-authorizer membership is not a permission).
+        context = super().get_context_data(**kwargs)
+        canEdit, reason = _editability(self.request.user, self.object)
+        context["canEdit"] = canEdit
+        context["cannotEditReason"] = reason
+        return context
+
 class PostedEventListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
     permission_required = VIEW_PUBLISHED_EVENTS
     model = PostedEvents
     template_name = "tools/events/list.html"
+
+    def get_queryset(self):
+        # _editability touches event.owner for every row; without this the
+        # page issues an extra query per event just to resolve the FK.
+        return super().get_queryset().select_related("owner")
+
+    def get_context_data(self, **kwargs):
+        # Same per-viewer decision as the detail page, per row. Mirrors how
+        # DelegatedEventListView attaches viewerUrl.
+        #
+        # Still one authorizers query per row (the M2M can't be select_related
+        # away). Deliberate: the alternative is a second, cheaper copy of the
+        # authorization rule living here, and a security check that exists
+        # twice is a security check that will eventually disagree with itself.
+        # Revisit with a prefetch if this list ever grows past a few hundred.
+        context = super().get_context_data(**kwargs)
+        for event in context["object_list"]:
+            event.viewerCanEdit = _editability(self.request.user, event)[0]
+        return context
 
 # MARK: Publish New Event
 
@@ -383,7 +420,222 @@ def approve_delegated_event(request, id):
         form = ApproveDelegatedEventForm()
         return render(request, "tools/approve-delegated-event/approve.html", {"form": form, "object":DelegatedEvents.objects.get(id=id)})
 
+# MARK: Edit Published Event
+
+# Phase 4 of the "Full CRUD on Events" plan - the Action Network Selenium
+# update page objects - is not built; it is blocked on two spikes that need a
+# human driving the real AN UI. tasks._runEditOrCancel therefore raises
+# NotImplementedError for a real (non-DEMO_MODE) UPDATE job.
+#
+# Rather than let a permission holder fill in the whole form and receive a
+# Python traceback on the status page, refuse up front, before any job row
+# exists. DELETE this constant and its two call sites when Phase 4 lands: it
+# is a deliberate, greppable feature gate, not a permanent guard.
+EDITING_REQUIRES_DEMO_MODE = True
+
+
+def _editingIsAvailable() -> bool:
+    return settings.DEMO_MODE or not EDITING_REQUIRES_DEMO_MODE
+
+
+def _missingRemoteIdentifiers(event) -> list[str]:
+    """Which systems Echo cannot reach for this event, because the identifier
+    was never captured.
+
+    Rows published before Phase 1 have no zoomMeetingId/gCalEventId at all, and
+    demo rows were deliberately left null by the backfill migration rather than
+    given ids that point at nothing. Editing such a row would write to some
+    systems and silently skip others - so the UI refuses and says which,
+    instead of guessing."""
+    missing = []
+    if not event.anManageLink:
+        missing.append("Action Network")
+    if event.zoomRequired and not event.zoomMeetingId:
+        missing.append("Zoom")
+    if not event.gCalEventId:
+        missing.append("Google Calendar")
+    return missing
+
+
+def _editability(user, event) -> tuple[bool, str]:
+    """(canEdit, reasonToShow). An empty reason means "show the viewer nothing
+    at all" - someone without the permission should not see a control they
+    could never use, whereas someone who has the permission but is blocked by
+    this particular event deserves to know why."""
+    if event is None:
+        return (False, "")
+    if not user.has_perm(EDIT_EVENT):
+        return (False, "")
+    if not _userCanActOnPostedEvent(user, event, EDIT_EVENT):
+        ownerName = event.getOwnerName() or "this event's owner"
+        return (False, f"Only {ownerName}'s authorizers, or whoever created this event, can edit it.")
+    if event.isCancelled():
+        return (False, "This event is cancelled, so it can no longer be edited.")
+    missing = _missingRemoteIdentifiers(event)
+    if missing:
+        return (False, "Echo has no record of this event in "
+                       + ", ".join(missing)
+                       + ", so it cannot be edited here. Edit it directly in that system instead.")
+    if acceptedZoneFor(event.timezone) is None:
+        # The form's timezone choices are a four-item allowlist while the
+        # column is a free CharField. Without this, such a row renders a form
+        # with no zone selected and fails every submit with "Select a valid
+        # choice" - a dead end the user cannot act on. Say the real reason.
+        return (False, f"This event is stored in the {event.timezone} timezone, which Echo's "
+                       "event form does not offer. It cannot be edited here without changing "
+                       "the time it happens.")
+    return (True, "")
+
+
+def _buildUpdatePayload(eventInfo) -> dict:
+    """The UPDATE counterpart of _buildEventPayload. Same field names, because
+    tasks._rehydrateEventInfo reads both - but stamped with UPDATE's OWN
+    version counter (plan §5.2), and with no ignoreResolveableConflicts key:
+    the edit preview runs no conflict dry run, so there is no conflict to
+    override and a flag claiming otherwise would be a lie."""
+    return {
+        "payloadVersion": PublishJob.UPDATE_PAYLOAD_VERSION,
+        "title": eventInfo.title,
+        "eventType": eventInfo.eventType,
+        "timezone": eventInfo.start.zoneName,
+        "startIso": eventInfo.start.wallIso(),
+        "endIso": eventInfo.end.wallIso(),
+        "locationName": eventInfo.locationName,
+        "streetAddress": eventInfo.streetAddress,
+        "city": eventInfo.city,
+        "state": eventInfo.state,
+        "zip": str(eventInfo.zip),
+        "country": eventInfo.country,
+        "description": eventInfo.description,
+        "instructions": eventInfo.instructions,
+        "zoomRequired": eventInfo.zoomRequired,
+    }
+
+
+def _findInFlightUpdateJob(event):
+    """An UPDATE for this event that is already queued or running. Two edits of
+    one event racing through a single Selenium worker is a good way to end up
+    with the second overwriting the first's half-applied state, so send the
+    user to the job that already exists instead of starting a second one.
+
+    Terminal jobs deliberately don't count - editing again after a save (or
+    after a failure) must always work."""
+    return (PublishJob.objects
+            .filter(kind=PublishJob.Kind.UPDATE,
+                    postedEvent=event,
+                    status__in=(PublishJob.Status.PENDING, PublishJob.Status.RUNNING))
+            .order_by("-createdAt")
+            .first())
+
+
+def _editContext(event, form) -> dict:
+    return {"event": event, "form": form}
+
+
+@login_required
+@permission_required(EDIT_EVENT)
+def edit_event(request, pk):
+    """GET renders the edit form; POST validates it and renders the change
+    preview. Nothing is enqueued here - edit_event_confirm is the only place a
+    job is created, so a refresh of this page can never publish anything."""
+    event = get_object_or_404(PostedEvents, id=pk)
+    canEdit, reason = _editability(request.user, event)
+    if not canEdit:
+        logger.error("EditEvent: User %s may not edit event %s: %s", request.user, pk, reason)
+        return HttpResponseForbidden(reason or "You do not have permission to edit this event.")
+    if not _editingIsAvailable():
+        return render(request, "tools/edit-event/unavailable.html", {"event": event})
+
+    if request.method == "POST":
+        form = EditEventForm(request.POST, event=event)
+        if not form.is_valid():
+            logger.info("EditEvent: Submitted edit form for event %s is not valid", pk)
+            return render(request, "tools/edit-event/edit.html", _editContext(event, form))
+        eventInfo = form.convertToEventInfo()
+        changes = eventDiff.diffEvent(event, eventInfo)
+        return render(request, "tools/edit-event/preview.html", {
+            "event": event,
+            "form": form,
+            "changes": changes,
+            "systemsTouched": eventDiff.systemsTouched(changes),
+        })
+
+    form = EditEventForm(initial=EditEventForm.initialFromEvent(event), event=event)
+    return render(request, "tools/edit-event/edit.html", _editContext(event, form))
+
+
+@login_required
+@permission_required(EDIT_EVENT)
+@require_POST
+def edit_event_confirm(request, pk):
+    """The confirm screen re-posts the identical submission, so this
+    re-validates it from scratch rather than trusting anything carried over -
+    the preview is a display, never a source of authority."""
+    event = get_object_or_404(PostedEvents, id=pk)
+    canEdit, reason = _editability(request.user, event)
+    if not canEdit:
+        logger.error("EditEventConfirm: User %s may not edit event %s: %s", request.user, pk, reason)
+        return HttpResponseForbidden(reason or "You do not have permission to edit this event.")
+    if not _editingIsAvailable():
+        return render(request, "tools/edit-event/unavailable.html", {"event": event})
+
+    form = EditEventForm(request.POST, event=event)
+    if not form.is_valid():
+        logger.error("EditEventConfirm: Confirmed edit for event %s failed validation", pk)
+        return render(request, "tools/edit-event/edit.html", _editContext(event, form))
+
+    eventInfo = form.convertToEventInfo()
+    changes = eventDiff.diffEvent(event, eventInfo)
+    if not changes:
+        # Nothing to push. Don't spend a Selenium run rewriting three systems
+        # with the values they already hold.
+        logger.info("EditEventConfirm: Edit of event %s changed nothing, skipping job", pk)
+        return redirect("event-detail", pk=event.id)
+
+    inFlight = _findInFlightUpdateJob(event)
+    if inFlight is not None:
+        logger.info("EditEventConfirm: Event %s already has update job %s in flight", pk, inFlight.id)
+        return redirect("publish-status", jobId=inFlight.id)
+
+    job = PublishJob.objects.create(
+        kind=PublishJob.Kind.UPDATE,
+        payload=_buildUpdatePayload(eventInfo),
+        creator=request.user,
+        owner=event.owner,
+        postedEvent=event,
+    )
+    publishEventJob(job.id)
+    logger.info("EditEventConfirm: Enqueued update job %s for event %s", job.id, pk)
+    return redirect("publish-status", jobId=job.id)
+
+
 # MARK: Publish Status
+
+# Display order and labels for the three-badge per-system panel. Fixed order
+# so the panel doesn't reshuffle between renders; labels here rather than in
+# the template so tests can assert on them.
+SYSTEM_LABELS = (
+    (PublishJob.SYSTEM_ACTION_NETWORK, "Action Network"),
+    (PublishJob.SYSTEM_ZOOM, "Zoom"),
+    (PublishJob.SYSTEM_GOOGLE_CALENDAR, "Google Calendar"),
+)
+
+
+def _systemOutcomeRows(job) -> list:
+    """One labelled row per external system for the result panel. An update
+    touches three systems with no transaction across them, so any one can
+    half-apply - the panel exists to make that visible rather than collapsing
+    it into a single success message."""
+    rows = []
+    for systemKey, label in SYSTEM_LABELS:
+        outcome = job.getSystemOutcome(systemKey)
+        rows.append({
+            "label": label,
+            "status": outcome.get("status", PublishJob.SystemOutcomeStatus.PENDING),
+            "error": outcome.get("error", ""),
+        })
+    return rows
+
 
 def _canViewJob(user, job) -> bool:
     # The job carries form input and result links for one person's publish -
@@ -405,6 +657,20 @@ def publish_status(request, jobId):
         if job.kind == PublishJob.Kind.DELEGATED:
             # Land where the inline approve flow always landed.
             return redirect("delegated-event-detail", pk=job.delegatedEvent_id)
+        if job.kind == PublishJob.Kind.UPDATE:
+            context = job.getResultContext()
+            context["event"] = job.postedEvent
+            # getResultContext returns the raw {systemKey: {...}} map; the
+            # template wants labelled rows in a fixed order.
+            rows = _systemOutcomeRows(job)
+            context["systemOutcomes"] = rows
+            # A terminal PUBLISHED job only means the run finished. Whether the
+            # change actually landed everywhere is a separate question, and the
+            # page headline has to answer that one.
+            context["anySystemFailed"] = any(
+                row["status"] == PublishJob.SystemOutcomeStatus.FAILED for row in rows
+            )
+            return render(request, "tools/edit-event/updated.html", context)
         return render(request, "tools/new-event/published.html", job.getResultContext())
     if job.status == PublishJob.Status.CONFLICT:
         if job.kind == PublishJob.Kind.DELEGATED:

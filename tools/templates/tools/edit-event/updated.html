@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% load navigation_tags %}
+{% block breadcrumbs %}{% url 'event-detail' event.id as parentToolUrl %}{% breadcrumbs parentLabel=event.title parentUrl=parentToolUrl currentLabel="Updated" %}{% endblock breadcrumbs %}
+{% block page_content %}
+<div class="page-card max-w-2xl">
+  {% comment %}
+  The job reaching a terminal PUBLISHED status only means the run finished, NOT
+  that all three systems took the change - so the heading is driven by the
+  per-system outcomes, never by the job status. Claiming "Event updated" over a
+  failed row is precisely the invisible inconsistency this feature is supposed
+  to prevent.
+  {% endcomment %}
+  {% if anySystemFailed %}
+  <h1 class="page-title">Event partly updated</h1>
+  <p class="page-subtitle">{{ event.title }}</p>
+  <div class="alert alert-error">Some systems did not take this change. The event is now inconsistent between them - check the rows below and fix the failed system directly before relying on it.</div>
+  {% else %}
+  <h1 class="page-title">Event updated</h1>
+  <p class="page-subtitle">{{ event.title }}</p>
+  {% endif %}
+
+  {% comment %}
+  An update touches three systems with no transaction across them - any one
+  can half-apply while the others succeed. Each system gets its own row here
+  rather than a single pass/fail banner, so a partial failure stays visible
+  instead of being collapsed into a generic "Updated" message.
+  {% endcomment %}
+  <h2 class="section-title">What happened</h2>
+  <dl class="detail-grid">
+    {% for outcome in systemOutcomes %}
+    <dt>{{ outcome.label }}</dt>
+    <dd>
+      {% if outcome.status == "OK" %}<span class="badge badge-active">OK</span>
+      {% elif outcome.status == "FAILED" %}<span class="badge badge-denied">Failed</span>
+      {% elif outcome.status == "SKIPPED" %}<span class="badge badge-inactive">Skipped</span>
+      {% elif outcome.status == "PENDING" %}<span class="badge badge-requested">Pending</span>
+      {% endif %}
+      {% if outcome.error %}<div class="text-sm text-secondary pt-2">{{ outcome.error }}</div>{% endif %}
+    </dd>
+    {% endfor %}
+  </dl>
+
+  <h2 class="section-title">Your links</h2>
+  <p class="flex flex-wrap gap-3">
+  {% if anManageLink %}
+  <a class="btn btn-secondary" href="{{ anManageLink }}" target="_blank" rel="noopener">{% include "tools/common/brandIcon.html" with name="action-network" %}&nbsp;Manage on Action Network</a>
+  {% endif %}
+  {% if anShareLink %}
+  <a class="btn btn-secondary" href="{{ anShareLink }}" target="_blank" rel="noopener">{% include "tools/common/brandIcon.html" with name="action-network" %}&nbsp;Public RSVP page</a>
+  {% endif %}
+  {% if gCalLink %}
+  <a class="btn btn-secondary" href="{{ gCalLink }}" target="_blank" rel="noopener">{% include "tools/common/brandIcon.html" with name="google-calendar" %}&nbsp;View on chapter calendar</a>
+  {% endif %}
+  {% if zoomLink %}
+  <a class="btn btn-secondary" href="{{ zoomLink }}" target="_blank" rel="noopener">{% include "tools/common/brandIcon.html" with name="zoom" %}&nbsp;Join Zoom{% if zoomAccount %} ({{ zoomAccount }}){% endif %}</a>
+  {% endif %}
+  </p>
+
+  <p class="py-3"><a class="btn btn-secondary" href="{% url 'event-detail' event.id %}">Back to event</a></p>
+</div>
+{% endblock page_content %}

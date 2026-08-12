@@ -34,6 +34,11 @@ urlpatterns = [
     path("delegated-event/<pk>/", eventViews.DelegatedEventDetailView.as_view(), name="delegated-event-detail"),
     path("delegated-events", eventViews.DelegatedEventListView.as_view(), name="delegated-event-list"),
     path("event/<pk>/", eventViews.PostedEventDetailView.as_view(), name="event-detail"),
+    # --- Editing an already-published event (form -> preview -> job) ---
+    # Only the confirm route creates a PublishJob, so the form and preview are
+    # both safe to refresh or navigate back to.
+    path("event/<int:pk>/edit", eventViews.edit_event, name="event-edit"),
+    path("event/<int:pk>/edit/confirm", eventViews.edit_event_confirm, name="event-edit-confirm"),
     path("published-events", eventViews.PostedEventListView.as_view(), name="event-list"),
 
     # --- Event owners (the entities delegated events hang off) ---

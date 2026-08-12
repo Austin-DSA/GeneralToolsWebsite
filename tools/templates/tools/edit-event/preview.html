@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% load navigation_tags %}
+{% block breadcrumbs %}{% url 'event-edit' event.id as parentToolUrl %}{% breadcrumbs parentLabel="Edit" parentUrl=parentToolUrl currentLabel="Confirm changes" %}{% endblock breadcrumbs %}
+{% block page_content %}
+<div class="page-card max-w-2xl">
+  <h1 class="page-title">Confirm changes</h1>
+  <p class="page-subtitle">{{ event.title }}</p>
+
+  {% if not changes %}
+  <div class="alert alert-info">Nothing changed - the form was submitted with the same values the event already has.</div>
+  <p class="flex flex-wrap gap-3 py-3">
+    <a class="btn btn-secondary" href="{% url 'event-edit' event.id %}">Back to editing</a>
+    <a class="btn btn-secondary" href="{% url 'event-detail' event.id %}">Back to event</a>
+  </p>
+  {% else %}
+  <table class="data-table">
+    <tr>
+      <th>Field</th>
+      <th>Now</th>
+      <th>After</th>
+    </tr>
+    {% for change in changes %}
+    <tr>
+      <td class="min-w-40">{{ change.label }}</td>
+      <td data-label="Now" class="wrap-anywhere">{{ change.oldValue }}</td>
+      <td data-label="After" class="wrap-anywhere">{{ change.newValue }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+
+  <p class="pt-2">Will update: {{ systemsTouched|join:", " }}</p>
+
+  <form action="{% url 'event-edit-confirm' event.id %}" method="post">
+    {% csrf_token %}
+    {% comment %} Re-post every field of the already-bound, already-valid form as
+    hidden inputs so the confirm view re-validates the identical submission -
+    field.value returns the raw submitted string, which round-trips
+    datetime-local values unchanged. {% endcomment %}
+    {% for field in form %}<input type="hidden" name="{{ field.html_name }}" value="{{ field.value|default_if_none:'' }}">{% endfor %}
+    <input type="submit" value="Save changes" class="btn btn-primary my-3" />
+  </form>
+  {% comment %} Deliberately "Start over", not "Back to editing": this is a GET,
+  so it reloads the form from the stored event and discards what was typed. Use
+  the browser's Back button to return to the filled-in form. {% endcomment %}
+  <p class="py-3"><a class="btn btn-secondary" href="{% url 'event-edit' event.id %}">Start over</a></p>
+  {% endif %}
+</div>
+{% endblock page_content %}

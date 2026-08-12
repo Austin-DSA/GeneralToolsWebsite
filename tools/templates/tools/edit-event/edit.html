@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% load navigation_tags %}
+{% block breadcrumbs %}{% url 'event-detail' event.id as parentToolUrl %}{% breadcrumbs parentLabel=event.title parentUrl=parentToolUrl currentLabel="Edit" %}{% endblock breadcrumbs %}
+{% block page_content %}
+<script>
+  // Saving moves to a confirmation screen before anything is pushed out to
+  // Zoom/AN/gCal - guard against a double-submit the same way the create
+  // form does.
+  window.addEventListener("load", () => {
+    const form = document.querySelector("form");
+    const submitButton = form.querySelector('[type="submit"]');
+    form.addEventListener("submit", () => {
+      submitButton.value = "Submitting...";
+      setTimeout(() => { submitButton.disabled = true; }, 0);
+    });
+  });
+</script>
+<div class="page-card max-w-2xl">
+  <h1 class="page-title">Edit event</h1>
+  <p class="page-subtitle">{{ event.title }}</p>
+
+  <div class="alert alert-warning">
+    Saving this form overwrites whatever is currently live on Action Network, Google Calendar, and Zoom for this event.
+    If someone changed the event directly in one of those systems - not through Echo - that change will be lost.
+    Echo does not detect that kind of drift before saving, so this warning is the only protection against it.
+  </div>
+
+  <form action="{% url 'event-edit' event.id %}" method="post">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+    <div class="alert alert-error">{{ form.non_field_errors }}</div>
+    {% endif %}
+    {% for field in form %}
+    {% if field.field.widget.input_type == "checkbox" %}
+    <div class="form-row form-row-checkbox" data-field="{{ field.name }}">
+      <label for="{{ field.id_for_label }}">{{ field }}<span>{{ field.label }}</span></label>
+      {% if field.help_text %}<div class="form-help">{{ field.help_text }}</div>{% endif %}
+      {% if field.errors %}<div class="form-errors">{{ field.errors }}</div>{% endif %}
+    </div>
+    {% else %}
+    <div class="form-row" data-field="{{ field.name }}">
+      {{ field.label_tag }}
+      {{ field }}
+      {% if field.name == "eventType" %}
+      {% comment %} eventType is rendered disabled by Django - this is a deliberate
+      boundary, not a broken control, so say so rather than leaving a
+      greyed-out dropdown unexplained. {% endcomment %}
+      <div class="form-help">Event type (In Person / Virtual / Hybrid) can't be changed here yet. Adding or removing a Zoom meeting for this event is a separate job, not part of this edit.</div>
+      {% endif %}
+      {% if field.errors %}<div class="form-errors">{{ field.errors }}</div>{% endif %}
+    </div>
+    {% endif %}
+    {% endfor %}
+
+    <input
+      type="submit"
+      name="submit-edit-event"
+      value="Review changes"
+      class="btn btn-primary my-3"
+    />
+  </form>
+  <p class="py-3"><a class="btn btn-secondary" href="{% url 'event-detail' event.id %}">Back to event</a></p>
+</div>
+{% endblock page_content %}

@@ -193,9 +193,25 @@ class PostedEvents(models.Model):
     
     def getStartLocalizedStr(self) -> str:
         return self.getStartLocalized().strftime(utils.DATE_TIME_FORMAT)
-    
+
     def getEndLocalizedStr(self) -> str:
         return self.getEndLocalized().strftime(utils.DATE_TIME_FORMAT)
+
+    def getUpdatedAtLocalizedStr(self) -> str:
+        """The "last edited" stamp in the EVENT's timezone, not the server's.
+
+        settings.TIME_ZONE is "UTC", so rendering updatedAt directly in a
+        template shows UTC - which on a page where every other time is already
+        localized reads as a wrong time rather than a different zone. Empty
+        string when never edited; the template decides what to say about that
+        (rows published before edit support exist with this null, and
+        backdating them would invent a change that never happened)."""
+        if self.updatedAt is None:
+            return ""
+        utcTime = self.updatedAt
+        if utcTime.tzinfo is None or utcTime.tzinfo.utcoffset(utcTime) is None:
+            utcTime = pytz.utc.localize(utcTime)
+        return utcTime.astimezone(pytz.timezone(self.timezone)).strftime(utils.DATE_TIME_FORMAT)
 
     def getStartLocalized(self) -> datetime.datetime:
         utcTime = self.start

@@ -3,7 +3,7 @@
 {% block breadcrumbs %}{% url 'event-list' as parentToolUrl %}{% breadcrumbs parentLabel="Published Events" parentUrl=parentToolUrl currentLabel=object.title %}{% endblock breadcrumbs %}
 {% block page_content %}
 <div class="page-card max-w-2xl">
-  <h1 class="page-title">{{ object.title }}</h1>
+  <h1 class="page-title">{{ object.title }} <span class="badge {% if object.isCancelled %}badge-inactive{% else %}badge-active{% endif %} align-middle">{{ object.getStatusAsString }}</span></h1>
   {% include "tools/common/commonEventDetails.html" %}
 
   <h2 class="section-title">Links</h2>
@@ -21,5 +21,31 @@
   <a class="btn btn-secondary" href="{{ object.zoomLink }}" target="_blank" rel="noopener">{% include "tools/common/brandIcon.html" with name="zoom" %}&nbsp;Join Zoom ({{ object.zoomAccount }})</a>
   {% endif %}
   </p>
+
+  <h2 class="section-title">Sync</h2>
+  {% comment %}
+  "Not recorded" means Echo has no stable identifier for that system on this
+  event - either the row predates identifier capture, or it's demo data -
+  and so Echo cannot edit that system for this event. It is shown here
+  rather than hidden so that gap stays visible instead of silently absent.
+  {% endcomment %}
+  <dl class="detail-grid">
+    <dt>Action Network</dt>
+    <dd>{% if object.anManageLink %}<a href="{{ object.anManageLink }}" target="_blank" rel="noopener">Manage on Action Network</a>{% else %}Not recorded{% endif %}</dd>
+    <dt>Zoom</dt>
+    <dd>{% if object.zoomMeetingId %}{{ object.zoomMeetingId }}{% elif not object.zoomRequired %}Not applicable{% else %}Not recorded{% endif %}</dd>
+    <dt>Google Calendar</dt>
+    <dd>{% if object.gCalEventId %}{{ object.gCalEventId }}{% else %}Not recorded{% endif %}</dd>
+    <dt>Last updated</dt>
+    <dd>{% if object.updatedAt %}{{ object.getUpdatedAtLocalizedStr }}{% else %}Never edited{% endif %}</dd>
+  </dl>
+
+  <div class="flex flex-wrap gap-3 items-center pt-2">
+    {% if canEdit %}
+    <a href="{% url 'event-edit' object.id %}" class="btn btn-primary">Edit event</a>
+    {% elif cannotEditReason %}
+    <span class="text-sm text-secondary">{{ cannotEditReason }}</span>
+    {% endif %}
+  </div>
 </div>
 {% endblock page_content %}
