@@ -76,8 +76,11 @@ def editFormData(**overrides):
         "title": "Reading Group",
         "description": "Chapter reading group",
         "eventType": "2",
-        # No timezone key - not a field on either form. An edit keeps whatever
-        # zone the row was published in (EditEventForm.eventZoneName).
+        # Matches makePostedEvent's stored zone, because this is the "nothing
+        # changed" body: EditEventForm pre-selects the row's own zone, so an
+        # untouched form posts it straight back. Overriding this key is how a
+        # test moves an event to another clock deliberately.
+        "timezone": "US/Central",
         "startTime": "2030-07-01T18:00",
         # Length is two inputs; the form derives the end from their sum.
         "durationHours": "1",
@@ -281,6 +284,30 @@ class EditEventLockedFieldRenderingTests(EditEventFixtureMixin, TestCase):
         eventTypeRow = response.content.decode().split('data-field="eventType"')[1].split("</select>")[0]
         self.assertIn("disabled", eventTypeRow)
         self.assertIn("form-row-locked", response.content.decode().split('data-field="eventType"')[0][-120:])
+
+    def test_the_timezone_picker_preselects_this_rows_own_zone(self):
+        """Not the chapter default. The pre-selection IS the mechanism that keeps
+        an untouched save from moving the event - the control posts back whatever
+        it was seeded with - so it has to be verified on the rendered page and not
+        just in `initial`: an unselected <option> set makes the browser fall back
+        to the first one, which is Central, silently dragging every non-Central
+        event to the chapter zone on any edit at all.
+        """
+        event = makePostedEvent(owner=self.owner, timezone="US/Pacific")
+        with demoMode():
+            body = self.client.get(self.editUrl(event)).content.decode()
+        self.assertIn('<option value="US/Pacific" selected>Pacific</option>', body)
+        self.assertNotIn('<option value="US/Central" selected>', body)
+
+    def test_the_timezone_picker_preselects_an_iana_stored_zone_too(self):
+        """PostedEvents.timezone is a free CharField and may hold the IANA
+        spelling, which the control does not offer as a value. initialFromEvent
+        normalizes it - without that the control renders with nothing selected
+        and every submit fails "Select a valid choice"."""
+        event = makePostedEvent(owner=self.owner, timezone="America/New_York")
+        with demoMode():
+            body = self.client.get(self.editUrl(event)).content.decode()
+        self.assertIn('<option value="US/Eastern" selected>Eastern</option>', body)
 
     def test_each_locked_field_explains_why_it_is_locked(self):
         response = self.getForm()

@@ -48,7 +48,18 @@
     </div>
 
     {% for field in form %}
-    {% if field.name == "durationHours" %}
+    {% if field.name == "startTime" %}
+    {% comment %} Start time and its timezone share one row - see
+    startTimeRow.html. Like the duration pair below, neither is ever in
+    irrelevantFieldNames (a virtual event still starts at a time, in a zone), so
+    this branch does not need the hidden-row handling further down. The zone
+    control is pre-selected with THIS row's stored zone by
+    EditEventForm.initialFromEvent, which is what keeps an untouched save from
+    moving the event to Central. {% endcomment %}
+    {% include "tools/common/startTimeRow.html" with startField=field zoneField=form.timezone %}
+    {% elif field.name == "timezone" %}
+    {% comment %} Already rendered beside the start time above. {% endcomment %}
+    {% elif field.name == "durationHours" %}
     {% include "tools/common/durationRow.html" with hoursField=field minutesField=form.durationMinutes %}
     {% elif field.name == "durationMinutes" %}
     {% comment %} Already rendered beside the hours input above. Neither half

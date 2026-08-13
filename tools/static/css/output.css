@@ -217,6 +217,17 @@
   .visible {
     visibility: visible;
   }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border-width: 0;
+  }
   .absolute {
     position: absolute;
   }
@@ -1238,6 +1249,46 @@
     line-height: var(--tw-leading, var(--text-sm--line-height));
     color: var(--color-secondary);
     font-weight: 400;
+  }
+  .field-pair-item-grow {
+    min-width: calc(var(--spacing) * 0);
+    flex: 1;
+    flex-basis: 12rem;
+  }
+  .field-pair-item-tight {
+    flex: none;
+  }
+  .field-pair-item-tight .form-field {
+    width: auto;
+    max-width: none;
+    flex: none;
+  }
+  .form-field-quiet {
+    width: auto;
+    max-width: none;
+    cursor: pointer;
+    border-color: transparent;
+    background-color: transparent;
+    padding-inline: calc(var(--spacing) * 2);
+    color: var(--color-secondary);
+  }
+  .form-field-quiet:hover {
+    border-color: var(--color-neutral-300);
+    background-color: var(--color-white);
+    color: var(--color-dark);
+  }
+  .form-field-quiet:focus {
+    border-color: var(--color-primary);
+    background-color: var(--color-white);
+    color: var(--color-dark);
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+    --tw-ring-color: color-mix(in srgb, #ec1f27 20%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      --tw-ring-color: color-mix(in oklab, var(--color-primary) 20%, transparent);
+    }
+    --tw-outline-style: none;
+    outline-style: none;
   }
   .form-row-checkbox label {
     display: flex;

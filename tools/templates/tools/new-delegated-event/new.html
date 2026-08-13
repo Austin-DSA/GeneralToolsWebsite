@@ -39,7 +39,11 @@ window.addEventListener("load", () => {
     <div class="alert alert-error">{{ form.non_field_errors }}</div>
     {% endif %}
     {% for field in form %}
-    {% if field.name == "durationHours" %}
+    {% if field.name == "startTime" %}
+    {% include "tools/common/startTimeRow.html" with startField=field zoneField=form.timezone %}
+    {% elif field.name == "timezone" %}
+    {% comment %} Already rendered beside the start time above. {% endcomment %}
+    {% elif field.name == "durationHours" %}
     {% include "tools/common/durationRow.html" with hoursField=field minutesField=form.durationMinutes %}
     {% elif field.name == "durationMinutes" %}
     {% comment %} Already rendered beside the hours input above. {% endcomment %}

@@ -148,6 +148,16 @@ class TimeChangeTests(TestCase):
         self.assertEqual(set(change.systems), {"Action Network", "Zoom", "Google Calendar"})
 
     def test_zone_only_change_is_still_a_time_change(self):
+        """Same wall time, different clock - a real reschedule for every attendee,
+        even though the digits on the form did not move.
+
+        This is now reachable from the UI: the edit form carries a timezone
+        control again (reinstated on review of PR #39), so an organiser really can
+        submit this. It is what makes a deliberate zone change visible on the
+        confirmation screen instead of silent, which is the whole reason a
+        deliberate change is acceptable where an incidental one is not - see
+        EditEventForm.defaultZoneName.
+        """
         event = makePostedEvent(timezone="US/Central")
         eventInfo = makeEventInfoFromEvent(
             event,

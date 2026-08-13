@@ -1,0 +1,48 @@
+{% comment %} The start time and the timezone it is read in are ONE question -
+"when does this start" - so they render as a single row under a single label,
+the same way durationRow.html treats hours and minutes. Two stacked rows read
+as two unrelated fields, and the second one would carry as much weight as the
+event title for a question whose answer is "Central" essentially always. That
+prominence, not the choice itself, is what got the picker deleted in the first
+place (see NewEventForm.timezone); the choice is back, the row is not.
+
+Included by every template that renders an event form (create, delegated
+create, edit). Those templates' field loops catch `startTime` and defer here,
+then skip `timezone` because it is rendered below - which only works because
+the two are declared adjacently on NewEventForm. The markup lives here so it
+cannot drift between the three.
+
+Each half keeps its own data-field attribute: that is how the create templates'
+JS and the edit template's hidden-row logic address fields by name. Neither of
+these two is ever addressed by either mechanism today (a virtual event still
+has a start time and still needs a zone), but omitting the hooks on one row
+would make the row the odd one out for the next person reading.
+
+The zone select's own <label> is visually hidden rather than absent. The
+selected option ("Central") already reads as the label to anyone looking at the
+page, so a visible one would just repeat it - but a control with no label at
+all is announced as an unnamed combobox. Note this is a real <label for=...>
+and NOT an aria-label on the widget: two accessible names would compete, and
+the element wins where the attribute is dropped by a sanitizer.
+
+Note the select carries BOTH .form-field and .form-field-quiet. Dropping
+.form-field looks tempting, since the whole point is that it should not look
+like a field - but _forms.css styles bare widgets via
+`.form-row select:not(.form-field)`, which is more specific than
+`.form-field-quiet` and would win, restoring the full-width bordered look.
+{% endcomment %}
+<div class="form-row" data-field="{{ startField.name }}">
+  <label for="{{ startField.id_for_label }}">{{ startField.label }}</label>
+  <div class="field-pair">
+    <div class="field-pair-item field-pair-item-grow" data-field="{{ startField.name }}">
+      {{ startField }}
+    </div>
+    <div class="field-pair-item field-pair-item-tight" data-field="{{ zoneField.name }}">
+      <label for="{{ zoneField.id_for_label }}" class="sr-only">{{ zoneField.label }}</label>
+      {{ zoneField }}
+    </div>
+  </div>
+  {% if startField.help_text %}<div class="form-help">{{ startField.help_text }}</div>{% endif %}
+  {% if startField.errors %}<div class="form-errors">{{ startField.errors }}</div>{% endif %}
+  {% if zoneField.errors %}<div class="form-errors">{{ zoneField.errors }}</div>{% endif %}
+</div>

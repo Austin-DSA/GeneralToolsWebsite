@@ -57,7 +57,9 @@ def eventFormData(ownerName):
         "title": "Reading Group",
         "description": "Chapter reading group",
         "eventType": "1",  # VIRTUAL
-        # No timezone key - the form does not ask for one any more.
+        # The chapter zone, which is also what the form pre-selects - a browser
+        # submitting this form untouched posts exactly this.
+        "timezone": "US/Central",
         "startTime": "2030-07-01T18:00",
         # Length is two inputs; the form derives the end from their sum.
         "durationHours": "1",

@@ -19,9 +19,13 @@ Five deliberate differences from the create form are pinned here:
    class-level choices, or the create form would offer it too.
    (The 15-minute rule itself now lives on NewEventForm, since the create
    form can no longer produce an off-boundary time either.)
-5. `initialFromEvent` normalizes PostedEvents.timezone to one of the four
-   aliases NewEventForm.timezone's ChoiceField actually offers (a stored row
-   can legitimately hold the IANA spelling instead - see acceptedZoneFor).
+5. `initialFromEvent` PRE-SELECTS the row's own zone in NewEventForm.timezone's
+   ChoiceField, normalized to one of the four aliases the field actually offers
+   (a stored row can legitimately hold the IANA spelling instead - see
+   acceptedZoneFor). That pre-selection is what makes an untouched save a fixed
+   point: the control posts the stored zone back, so the event does not move to
+   Central as a side effect of editing something else. An organiser who changes
+   the control deliberately still wins - see defaultZoneName vs eventZoneName.
 
 The single most valuable test here is the round trip: submitting the edit
 form completely unedited must produce an EventInfo that reports no changes at
@@ -97,7 +101,13 @@ def validEditPostData(event, **overrides):
         NewEventForm.Keys.START_TIME: event.getStartLocalized().strftime("%Y-%m-%dT%H:%M"),
         NewEventForm.Keys.DURATION_HOURS: str(_eventDurationParts(event)[0]),
         NewEventForm.Keys.DURATION_MINUTES: str(_eventDurationParts(event)[1]),
-        # No timezone key - not a field on either form.
+        # The row's OWN zone, normalized the same way initialFromEvent does -
+        # this is the "nothing edited" body, so it must carry back exactly what
+        # the form pre-selected. Sending the raw column instead would fail
+        # validation for any row stored under the IANA spelling, and hardcoding
+        # US/Central would make every non-Central round-trip test pass for the
+        # wrong reason.
+        NewEventForm.Keys.TIMEZONE: acceptedZoneFor(event.timezone),
         NewEventForm.Keys.INSTRUCTIONS: event.instructions,
         NewEventForm.Keys.LOCATION_NAME: event.locationName,
         NewEventForm.Keys.ADDRESS: event.streetAddress,
@@ -219,10 +229,22 @@ class TimezoneWarningOverrideTests(TestCase):
                 self.assertIn("google calendar", lowered)
                 self.assertIn("action network", lowered)
 
-    def test_neither_copy_tells_the_user_to_pick_a_timezone(self):
-        """There is no timezone input any more. Copy telling the reader to
-        choose one sends them hunting for a field that does not exist - which
-        is exactly what the previous version of this notice did."""
+    def test_neither_copy_claims_the_zone_control_feeds_action_network(self):
+        """The zone control governs Zoom and Google Calendar. It does NOT reach
+        Action Network for an In Person event - ActionNetworkAutomation never
+        touches AN's timezone dropdown there (the guard at
+        ActionNetworkAutomation.py:542 runs only for VIRTUAL and HYBRID), and AN
+        derives the time from the address instead. Telling the reader to make the
+        timezone "match" the location implies the opposite: that the control is
+        the lever. It is not, and that is what the original copy got wrong.
+
+        Note this is NOT a ban on mentioning the control - the picker exists
+        again, and the copy has to name it to explain the split. What is banned
+        is presenting it as the fix for Action Network.
+
+        Asserted positively as well, because it is easy to delete a banned
+        phrase and still leave the reader with no idea which lever moves AN.
+        """
         event = makePostedEvent()
         for label, text in [
             ("create", NewEventForm().fields["timezoneWarning"].initial),
@@ -230,15 +252,26 @@ class TimezoneWarningOverrideTests(TestCase):
         ]:
             with self.subTest(form=label):
                 lowered = " ".join(text.lower().split())
-                for phrase in ("pick the timezone", "timezone you pick", "select a timezone",
-                               "timezone field", "choose the timezone"):
+                for phrase in ("make sure the timezone field matches",
+                               "timezone field matches",
+                               "pick the timezone that matches",
+                               "choose the timezone that matches"):
                     self.assertNotIn(phrase, lowered)
+                # The lever that actually does move Action Network.
+                self.assertIn("address", lowered)
 
-    def test_the_create_copy_says_which_clock_the_time_is_read_on(self):
-        """The removed dropdown was the only thing on the form naming the
-        zone. Something still has to."""
-        text = " ".join(NewEventForm().fields["timezoneWarning"].initial.lower().split())
-        self.assertIn("central", text)
+    def test_the_zone_control_names_the_clock_in_readable_words(self):
+        """For the window when there was no picker, this notice had to say
+        "Central" itself, because nothing else on the form named the clock. The
+        control does that again now, so the copy no longer has to - but that only
+        works if the control is READABLE. The US/* aliases are lookup keys for
+        TZ_TO_AN_TZ, not something to show an organiser.
+        """
+        labels = [label for _, label in NewEventForm().fields["timezone"].choices]
+        self.assertIn("Central", labels)
+        for label in labels:
+            with self.subTest(choice=label):
+                self.assertNotIn("/", label)
 
     def test_the_label_no_longer_names_only_the_timezone(self):
         """The create copy's second paragraph is address advice, so a label
@@ -272,6 +305,8 @@ def validCreatePostData(owner, **overrides):
     data = {
         "owner": owner.name, "title": "x", "description": "x",
         "eventType": "1",
+        # The chapter zone, matching what the form pre-selects.
+        NewEventForm.Keys.TIMEZONE: "US/Central",
         "startTime": "2030-07-01T19:00",
         "durationHours": "1", "durationMinutes": "0",
         "instructions": "x", "city": "Austin", "state": "TX", "country": "US",
@@ -538,17 +573,28 @@ class InitialFromEventTests(TestCase):
         self.assertEqual(initial[NewEventForm.Keys.DURATION_HOURS], 1)
         self.assertEqual(initial[NewEventForm.Keys.DURATION_MINUTES], 0)
 
-    def test_the_zone_is_not_seeded_as_an_initial_value_at_all(self):
-        """It stopped being a field. Leaving a stale key in `initial` would be
-        harmless today and misleading the moment someone went looking for the
-        input it implies."""
-        initial = EditEventForm.initialFromEvent(makePostedEvent())
-        self.assertNotIn("timezone", initial)
+    def test_the_zone_is_seeded_with_the_rows_own_zone(self):
+        """Not the chapter default. This pre-selection is the whole mechanism
+        that keeps an untouched save from moving the event: the control posts
+        back what it was seeded with."""
+        initial = EditEventForm.initialFromEvent(makePostedEvent(timezone="US/Pacific"))
+        self.assertEqual(initial[NewEventForm.Keys.TIMEZONE], "US/Pacific")
+
+    def test_the_seeded_zone_is_always_a_value_the_control_offers(self):
+        """The found-and-fixed bug this normalization exists for. A row stored
+        under the IANA spelling seeded the ChoiceField with a value it does not
+        offer, so nothing rendered selected and every submit failed "Select a
+        valid choice" - for a reason the user had no way to act on."""
+        event = makePostedEvent(timezone="America/Chicago")
+        initial = EditEventForm.initialFromEvent(event)
+        offered = {value for value, _ in EditEventForm(event=event).fields[
+            NewEventForm.Keys.TIMEZONE].choices}
+        self.assertEqual(initial[NewEventForm.Keys.TIMEZONE], "US/Central")
+        self.assertIn(initial[NewEventForm.Keys.TIMEZONE], offered)
 
     def test_an_iana_spelling_normalizes_to_the_accepted_alias_for_publishing(self):
-        # The found-and-fixed bug, moved: a row stored with the IANA spelling
-        # used to produce a ChoiceField value nothing offered. The zone is no
-        # longer picked, but it still has to reach TZ_TO_AN_TZ as an alias.
+        # Same normalization seen from the publish side: whatever the column
+        # holds, the zone handed to TZ_TO_AN_TZ has to be an alias.
         event = makePostedEvent(timezone="America/Chicago")
         self.assertEqual(EditEventForm(event=event).eventZoneName(), "US/Central")
 
@@ -557,18 +603,40 @@ class InitialFromEventTests(TestCase):
         self.assertEqual(EditEventForm(event=event).eventZoneName(), "US/Eastern")
 
     def test_editing_a_non_central_row_does_not_drag_it_to_the_chapter_zone(self):
-        """The reason eventZoneName is a hook and not a constant. An edit that
+        """The reason defaultZoneName is a hook and not a constant. An edit that
         never touched the time must not move the event by an hour."""
         event = makePostedEvent(timezone="US/Pacific")
         form = EditEventForm(validEditPostData(event), event=event)
         self.assertTrue(form.is_valid(), form.errors)
         self.assertEqual(form.convertToEventInfo().start.zoneName, "US/Pacific")
 
-    def test_the_start_label_names_the_rows_own_zone_not_central(self):
+    def test_a_deliberate_zone_change_on_an_edit_is_honoured(self):
+        """The other half of the same rule. "Never move the event as a SIDE
+        EFFECT" must not harden into "the zone is unchangeable" - Echo is
+        deployable by other chapters, and an event can legitimately be moved to
+        another clock. Deliberate is different from incidental, and this one
+        surfaces on the confirmation screen as a Time change (test_event_diff)."""
+        event = makePostedEvent(timezone="US/Central")
+        form = EditEventForm(
+            validEditPostData(event, **{NewEventForm.Keys.TIMEZONE: "US/Eastern"}),
+            event=event,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.convertToEventInfo().start.zoneName, "US/Eastern")
+
+    def test_the_start_label_does_not_name_a_zone_on_either_form(self):
+        """It named one only while there was no control to name it. Now the
+        control does, on both forms - and a static label beside a control that
+        can change it is worse than no label: it invites the reader to "correct"
+        a time that was right. Pinned so the old override is not reinstated."""
         event = makePostedEvent(timezone="US/Eastern")
-        label = EditEventForm(event=event).fields[NewEventForm.Keys.START_TIME].label
-        self.assertIn("Eastern", label)
-        self.assertNotIn("Central", label)
+        for label, form in [
+            ("create", NewEventForm()),
+            ("edit", EditEventForm(event=event)),
+        ]:
+            with self.subTest(form=label):
+                text = form.fields[NewEventForm.Keys.START_TIME].label
+                self.assertEqual(text, "Start time")
 
 
 class AcceptedZoneForTests(TestCase):
@@ -629,6 +697,10 @@ class RoundTripUneditedSubmitTests(TestCase):
             NewEventForm.Keys.START_TIME: initial[NewEventForm.Keys.START_TIME].strftime("%Y-%m-%dT%H:%M"),
             NewEventForm.Keys.DURATION_HOURS: str(initial[NewEventForm.Keys.DURATION_HOURS]),
             NewEventForm.Keys.DURATION_MINUTES: str(initial[NewEventForm.Keys.DURATION_MINUTES]),
+            # Taken from `initial` like every other key here rather than
+            # hardcoded, which is what makes this a real round trip of the
+            # pre-selected zone rather than a coincidence about Central.
+            NewEventForm.Keys.TIMEZONE: initial[NewEventForm.Keys.TIMEZONE],
             NewEventForm.Keys.INSTRUCTIONS: initial[NewEventForm.Keys.INSTRUCTIONS],
             NewEventForm.Keys.LOCATION_NAME: initial[NewEventForm.Keys.LOCATION_NAME],
             NewEventForm.Keys.ADDRESS: initial[NewEventForm.Keys.ADDRESS],
@@ -642,6 +714,7 @@ class RoundTripUneditedSubmitTests(TestCase):
         eventInfo = form.convertToEventInfo()
         self.assertEqual(eventInfo.title, event.title)
         self.assertEqual(eventInfo.start.utc(), event.getStartLocalized())
+        self.assertEqual(eventInfo.start.zoneName, acceptedZoneFor(event.timezone))
 
 
 class DstRoundTripTests(TestCase):

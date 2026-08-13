@@ -105,11 +105,9 @@ AN_TIMEZONE_OPTIONS = [
 class ActionNetworkTimeZoneSelectionTests(TestCase):
     """Which timezones the Selenium publish can actually drive on AN.
 
-    The event form no longer ASKS for a zone - every new event is published in
-    CHAPTER_ACCEPTED_ZONE - but all four remain reachable and must keep
-    working: an existing row can be stored in any of them, and an edit
-    republishes it in the zone it already has (EditEventForm.eventZoneName).
-    So this is still four zones' worth of coverage, not one.
+    All four are reachable from the form (NewEventForm.timezone), and all four
+    can be stored on an existing row and republished by an edit, so this is four
+    zones' worth of coverage rather than just the chapter's own.
     """
 
     def test_each_offered_zone_matches_exactly_one_an_option(self):
@@ -127,16 +125,56 @@ class ActionNetworkTimeZoneSelectionTests(TestCase):
                 self.assertEqual(len(matched), 1, matched)
                 self.assertIn(TZ_TO_AN_TZ[zoneName], matched[0])
 
-    def test_the_form_no_longer_asks_for_a_zone(self):
-        """Removing the input is the whole point; a reinstated field would
-        need the ChoiceField.initial care documented below all over again."""
-        self.assertNotIn("timezone", NewEventForm.base_fields)
+    def test_the_form_offers_exactly_the_zones_selenium_can_drive(self):
+        """The form's choices and TZ_TO_AN_TZ must be the same set, in both
+        directions. An offered zone AN cannot be driven to would KeyError inside
+        Selenium mid-publish, after the Zoom meeting already existed; a drivable
+        zone the form withholds is capability quietly lost - which is what
+        happened when the field was deleted outright and every event was pinned
+        to Central (reverted on review of PR #39)."""
+        offered = {value for value, _ in NewEventForm.base_fields["timezone"].choices}
+        self.assertEqual(offered, set(TZ_TO_AN_TZ))
+
+    def test_the_default_is_actually_a_choice_value(self):
+        """ChoiceField.initial must EQUAL one of the choice values or nothing
+        renders `selected` and the browser silently falls back to the first
+        <option>. This field's initial was "America/Chicago" for a long time,
+        which matches no choice; it only ever looked right because 'US/Central'
+        happens to be first in TZ_TO_AN_TZ, so the fallback landed on the
+        intended value by luck. Reordering that dict would have exposed it.
+
+        This is the specific regression Garrigan's "default it to Central Time"
+        asks for, so it is pinned as a value equality and not just membership.
+        """
+        field = NewEventForm.base_fields["timezone"]
+        offered = {value for value, _ in field.choices}
+        self.assertIn(field.initial, offered)
+        self.assertEqual(field.initial, CHAPTER_ACCEPTED_ZONE)
+        self.assertEqual(TZ_TO_AN_TZ[field.initial], "Central")
+
+    def test_timezone_is_declared_immediately_after_start_time(self):
+        """The three event templates render the two as ONE row: their field loops
+        catch `startTime`, include tools/common/startTimeRow.html, and skip
+        `timezone` because the partial already drew it.
+
+        Separate them in declaration order and the page still renders, with no
+        error and no missing input - the zone select just draws somewhere else
+        entirely, wherever `timezone` now falls in the loop, while the start-time
+        row keeps its own copy. Two selects for one field, in two places. Pinned
+        here because the failure is silent and lives in a template, which no
+        assertion about forms.py alone would catch.
+        """
+        names = list(NewEventForm.base_fields)
+        self.assertEqual(
+            names[names.index("startTime") + 1], "timezone",
+            "startTimeRow.html requires these two to be adjacent - see its comment",
+        )
 
     def test_the_chapter_zone_is_drivable_on_action_network(self):
-        """CHAPTER_ACCEPTED_ZONE is what every new event now publishes in, so
-        it has to be a key TZ_TO_AN_TZ can resolve. Spelling it
-        "America/Chicago" - the trap utils.CHAPTER_TIMEZONE sits in - would
-        KeyError mid-publish, after the Zoom meeting already existed."""
+        """CHAPTER_ACCEPTED_ZONE is what a new event publishes in unless the
+        organiser picks another, so it has to be a key TZ_TO_AN_TZ can resolve.
+        Spelling it "America/Chicago" - the trap utils.CHAPTER_TIMEZONE sits in -
+        would KeyError mid-publish, after the Zoom meeting already existed."""
         self.assertIn(CHAPTER_ACCEPTED_ZONE, TZ_TO_AN_TZ)
         timezone = TimeZone(timezone=CHAPTER_ACCEPTED_ZONE, hourOffsetStr="06")
         matched = [o for o in AN_TIMEZONE_OPTIONS if timezone.matches(o)]

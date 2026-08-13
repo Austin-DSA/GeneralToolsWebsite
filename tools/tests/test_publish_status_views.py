@@ -41,8 +41,9 @@ def eventFormData(ownerName):
         "title": "Reading Group",
         "description": "Chapter reading group",
         "eventType": "1",  # VIRTUAL
-        # No timezone key - the form does not ask. Every new event is
-        # published in timezones.CHAPTER_ACCEPTED_ZONE.
+        # The chapter zone, which is also what the form pre-selects - a browser
+        # submitting this form untouched posts exactly this.
+        "timezone": "US/Central",
         "startTime": "2030-07-01T18:00",
         # Length is two inputs; the form derives the end from their sum.
         "durationHours": "1",
@@ -183,16 +184,48 @@ class NewEventEnqueueTests(LoginClientMixin, TestCase):
         self.assertIn('min="0"', rendered)
         self.assertNotIn("max=", rendered)
 
-    def test_the_form_no_longer_asks_for_a_timezone(self):
-        """Removed on purpose - the chapter is in Austin, and the four-way
-        picker only ever produced the wrong answer by accident. The zone still
-        travels to Zoom, Google Calendar and Action Network; it is just not a
-        question any more."""
+    def test_the_timezone_picker_renders_and_defaults_to_central(self):
+        """Garrigan's review on PR #39: keep the picker (Echo is deployable by
+        other chapters, and events sometimes line up across zones) but default it
+        to Central. A revision in between deleted the field outright.
+
+        The default is asserted on the RENDERED page rather than on
+        field.initial, because that is the only place the ChoiceField.initial
+        trap is visible: an initial that is not one of the choice values leaves
+        every <option> unselected and the browser silently falls back to the
+        first one. Both readings pass on field.initial alone.
+        """
         self.loginAs(self.publisher)
         body = self.client.get(reverse("new-event")).content.decode()
-        self.assertNotIn('name="timezone"', body)
-        # ...but the form still says which clock the start time is read on.
-        self.assertIn("Start time (Central)", body)
+        self.assertIn('name="timezone"', body)
+        self.assertIn('<option value="US/Central" selected>Central</option>', body)
+        for zone in ("US/Eastern", "US/Mountain", "US/Pacific"):
+            with self.subTest(zone=zone):
+                self.assertIn(f'value="{zone}"', body)
+
+    def test_the_timezone_picker_is_inline_and_quiet_not_a_row_of_its_own(self):
+        """The point of the redesign, and the thing a future "let's tidy the
+        form" pass would undo. A full-width labelled row for a question whose
+        answer is Central essentially always is what made the original feel like
+        clutter and got it deleted. It now sits inside the start-time row and
+        wears .form-field-quiet, so it reads as the parenthetical the startTime
+        label used to hardcode.
+
+        Checked structurally: the select must appear between the start-time row's
+        opening tag and the duration row that follows it. A substring check for
+        the class alone would still pass if the control were moved back out into
+        its own row with the styling left on.
+        """
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        startRow = body.index('data-field="startTime"')
+        durationRow = body.index('data-field="duration"')
+        selectAt = body.index('name="timezone"')
+        self.assertLess(startRow, selectAt)
+        self.assertLess(selectAt, durationRow)
+        self.assertIn("form-field-quiet", body)
+        # And the label it replaced is gone, so the clock is named once.
+        self.assertNotIn("Start time (Central)", body)
 
     def test_the_seeded_start_lands_on_a_quarter_hour_the_form_would_accept(self):
         """The old seed was datetime.now(), so the page opened on an arbitrary

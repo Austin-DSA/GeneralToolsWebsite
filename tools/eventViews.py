@@ -286,11 +286,13 @@ def new_delegated_event(request):
             e = DelegatedEvents.objects.create(title = eventInfo.title,
                                                start = utcStart,
                                                end = utcEnd,
-                                               # Was form.cleaned_data["timezone"] back when the form
-                                               # asked. It no longer does, and eventInfo already
-                                               # carries the zone the form decided on - reading it
-                                               # back off eventInfo keeps this row and what was
-                                               # actually published from ever disagreeing.
+                                               # Read off eventInfo, NOT form.cleaned_data["timezone"],
+                                               # even though the form asks for a zone again. eventInfo
+                                               # carries the zone the form actually resolved - via
+                                               # eventZoneName(), which falls back to a default when
+                                               # the field is absent or did not clean - so taking it
+                                               # from here keeps this row and what was published from
+                                               # ever disagreeing.
                                                timezone = eventInfo.start.zoneName,
                                                locationName = eventInfo.locationName,
                                                streetAddress = eventInfo.streetAddress,

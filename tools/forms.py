@@ -132,9 +132,11 @@ class NewEventForm(forms.Form):
         # totalDurationMinutes().
         DURATION_HOURS = "durationHours"
         DURATION_MINUTES = "durationMinutes"
-        # No TIMEZONE. Every new event is published in
-        # timezones.CHAPTER_ACCEPTED_ZONE; an edit reuses the zone already
-        # stored on the row. See eventZoneName() below.
+        # A real field again, but read it through eventZoneName() rather than
+        # straight out of cleaned_data - EditEventForm defaults it to the row's
+        # own stored zone, and eventZoneName() is the one place that resolves
+        # "submitted choice, else this form's default".
+        TIMEZONE = "timezone"
         INSTRUCTIONS = "instructions"
         LOCATION_NAME = "locationName"
         ADDRESS = "address"
@@ -173,20 +175,25 @@ class NewEventForm(forms.Form):
     )
     # Shown only for In Person (the create templates' JS keys off eventType).
     #
-    # Two rewrites now. The original said Action Network "will deduce the
-    # timezone by the physical location, so make sure the timezone field
-    # matches", which read as though the picker fed AN - it never did; for an
-    # In Person event ActionNetworkAutomation does not touch AN's timezone
-    # dropdown at all (the guard at ActionNetworkAutomation.py:542 runs only
-    # for VIRTUAL and HYBRID). The second version fixed the reason but still
-    # told the reader to pick a zone. There is no picker any more, so the only
-    # true version is the one below: the divergence is real, and the lever the
-    # user actually has is the ADDRESS.
+    # Third rewrite. The original said Action Network "will deduce the timezone
+    # by the physical location, so make sure the timezone field matches", which
+    # read as though the picker fed AN - it never did, and still does not: for
+    # an In Person event ActionNetworkAutomation does not touch AN's timezone
+    # dropdown at all (the guard at ActionNetworkAutomation.py:542 runs only for
+    # VIRTUAL and HYBRID). The second version fixed the reason but still told the
+    # reader to pick a zone as though that were the fix. The third said "Echo
+    # publishes every event in Central Time", which was true only for the window
+    # when there was no picker.
+    #
+    # So: name both levers and say which system reads which. The zone control
+    # governs Zoom and Google Calendar; the ADDRESS governs Action Network. What
+    # the user has to keep true is that the two agree - and the copy must not
+    # imply that changing the zone will move AN's reading of an In Person event,
+    # because it will not.
     timezoneWarning = forms.CharField(
         initial="""
-        Echo publishes every event in Central Time.
-        For an In Person event, Action Network ignores that and reads the start time as local to the address you enter below, while Zoom and Google Calendar keep it Central.
-        Those agree for an address in Central Time. For an address outside it, the same event will show different times in different places - publish it directly in Action Network instead.
+        For an In Person event these two do not feed the same systems: Zoom and Google Calendar use the timezone set beside the start time, while Action Network ignores it and reads the start time as local to the address you enter below.
+        They agree as long as the address is in that timezone. If it is not, the same event will show different times in different places - publish it directly in Action Network instead.
 
         If the location is secret and will be emailed to people who RSVP, put '-' in the Location Name and Street Address, then fill in only the city and zip code.
         """,
@@ -207,11 +214,14 @@ class NewEventForm(forms.Form):
     # snaps a typed value for that reason), so clean_startTime re-checks it
     # server-side regardless.
     #
-    # The zone is in the LABEL because the user no longer picks it. Without
-    # that, the one piece of information the removed dropdown used to convey -
-    # which clock this time is read on - would be nowhere on the form.
+    # The label does NOT name the zone. It used to read "Start time (Central)"
+    # during the window when there was no picker and that parenthetical was the
+    # only thing on the form naming the clock. The timezone field below sits
+    # inline in the same row and carries that word itself, so repeating it in
+    # the label would state the clock twice - and, worse, state it statically
+    # right next to a control that can change it.
     startTime = forms.DateTimeField(
-        label="Start time (Central)",
+        label="Start time",
         widget=forms.DateTimeInput(
             attrs={"class": "form-field w-full", "type": "datetime-local", "step": "900"},
             format="%Y-%m-%dT%H:%M",
@@ -221,6 +231,44 @@ class NewEventForm(forms.Form):
             "Must land on a 15-minute mark (:00, :15, :30 or :45). "
             "Action Network's date picker cannot represent any other minute."
         ),
+    )
+    # Declared immediately after startTime on purpose: the three event
+    # templates render the two as ONE row (tools/common/startTimeRow.html) by
+    # catching `startTime` in their field loop and skipping this one, which only
+    # reads correctly if the two are adjacent in declaration order.
+    #
+    # Reinstated after review on PR #39. An earlier revision deleted it and
+    # hardcoded the chapter zone; the objection was that Echo should be
+    # deployable by another chapter, and that an event is sometimes scheduled to
+    # line up with one in a different zone. Both are real and neither is
+    # expressible without this field.
+    #
+    # What made the old version feel like clutter was never the choice - it was
+    # a full-width labelled row of its own, carrying as much visual weight as
+    # the event title, for a question whose answer is "Central" essentially
+    # always. So it comes back as a QUIET inline control beside the start time
+    # (.form-field-quiet in _forms.css): at rest it reads as the parenthetical
+    # the startTime label used to hardcode, and grows a border on hover/focus.
+    # Net weight on the form is unchanged from having no picker at all; the
+    # choice is simply reachable again. Do not "fix" this by promoting it back
+    # to its own row.
+    #
+    # HISTORICAL TRAP, and why `initial` is the constant rather than a literal:
+    # ChoiceField.initial must equal one of the choice VALUES or nothing renders
+    # `selected` and the browser silently falls back to the first <option>. This
+    # field's initial was "America/Chicago" for a long time, which matches no
+    # choice - it only ever looked correct because 'US/Central' happens to be
+    # first in TZ_TO_AN_TZ. CHAPTER_ACCEPTED_ZONE is an accepted alias and so is
+    # a real choice value; pinned by test_the_default_is_actually_a_choice_value.
+    #
+    # Labels are Action Network's own readable words ("Central"), not the US/*
+    # aliases. The alias is a lookup key; four of them stacked in a dropdown
+    # read as configuration rather than as a clock.
+    timezone = forms.ChoiceField(
+        label="Timezone",
+        widget=forms.Select(attrs={"class": "form-field form-field-quiet"}),
+        choices=list(TZ_TO_AN_TZ.items()),
+        initial=CHAPTER_ACCEPTED_ZONE,
     )
     # These two replace the second datetime-local that used to ask for an end
     # time. Three things that pair got wrong, all of which disappear with a
@@ -327,8 +375,8 @@ class NewEventForm(forms.Form):
             return 0
         return hours * 60 + minutes
 
-    def eventZoneName(self) -> str:
-        """The accepted-alias zone this event's times are read in.
+    def defaultZoneName(self) -> str:
+        """The zone this form falls back to when the user has not chosen one.
 
         A hook, not a constant read, because EditEventForm overrides it: a row
         published in another zone must keep that zone through an edit. Forcing
@@ -336,6 +384,22 @@ class NewEventForm(forms.Form):
         as a side effect of a title change.
         """
         return CHAPTER_ACCEPTED_ZONE
+
+    def eventZoneName(self) -> str:
+        """The accepted-alias zone this event's times are read in.
+
+        The submitted choice wins; defaultZoneName() covers the two cases where
+        there is no choice to read - the form has not been validated yet (this
+        is safe to call from __init__ and from a template), and the field failed
+        to clean, where the field-level error is already what the user sees.
+
+        Read the zone through here and never through
+        ``cleaned_data["timezone"]`` directly. The direct read is correct on
+        NewEventForm and quietly wrong on EditEventForm, which is exactly the
+        kind of difference a subclass hook exists to absorb.
+        """
+        zone = getattr(self, "cleaned_data", {}).get(NewEventForm.Keys.TIMEZONE)
+        return zone or self.defaultZoneName()
 
     def clean(self):
         """Reject a zero-length event.
@@ -394,8 +458,9 @@ class NewEventForm(forms.Form):
         if not self.is_valid():
             return None
         formData = self.cleaned_data
-        # No longer a form field - the chapter zone for a new event, the
-        # event's own stored zone for an edit. See eventZoneName().
+        # Through the hook, not straight out of formData: the submitted choice
+        # if there is one, else this form's default (the chapter zone on a
+        # create, the row's own stored zone on an edit). See eventZoneName().
         timezoneStr = self.eventZoneName()
         start: datetime.datetime = formData[NewEventForm.Keys.START_TIME]
         # The start date in the form appears to assume UTC time zone
@@ -484,9 +549,9 @@ class EditEventForm(NewEventForm):
     # real field.
     timezoneWarning = forms.CharField(
         initial="""
-        For an In Person event, Action Network reads the start time as local to the address on this event, while Zoom and Google Calendar use the timezone the event was published in.
-        Those agree for an address in that zone.
-        If you change the address, check it is still in the same timezone, or the same event will show different times in different places.
+        For an In Person event, Action Network reads the start time as local to the address on this event, while Zoom and Google Calendar use the timezone set beside the start time.
+        Those agree as long as the address is in that timezone.
+        If you change either one, check they still match, or the same event will show different times in different places.
         """,
         widget=StaticTextWidget(),
         required=False,
@@ -585,15 +650,13 @@ class EditEventForm(NewEventForm):
         # key that nothing reads.
         del self.fields[NewEventForm.Keys.IGNORE_RESOLVEABLE_CONFLICTS]
 
-        # NewEventForm hardcodes "(Central)" into this label because a new
-        # event is always published in the chapter zone. An existing row need
-        # not be, and a label naming the wrong clock is worse than no label -
-        # it invites the user to "correct" a time that was right. Name the
-        # zone the row is actually stored in, in AN's own readable wording
-        # ("Central", "Eastern") rather than the "US/*" alias.
-        self.fields[NewEventForm.Keys.START_TIME].label = (
-            f"Start time ({TZ_TO_AN_TZ[self.eventZoneName()]})"
-        )
+        # No startTime label rewrite here. There was one, for the window when
+        # NewEventForm hardcoded "Start time (Central)" and an edit had to
+        # correct that to the row's real zone - a label naming the wrong clock
+        # invites the user to "correct" a time that was right. The timezone
+        # control is back and initialFromEvent seeds it with this row's own
+        # zone, so the row's clock is named by the control itself, on both forms,
+        # with nothing to keep in sync. Do not reinstate the override.
 
         # A row published before the duration inputs existed was built from a
         # free end time, so its sub-hour remainder can be anything - 50
@@ -693,9 +756,15 @@ class EditEventForm(NewEventForm):
             # one, and the hours half has no maximum to exceed.
             NewEventForm.Keys.DURATION_HOURS: durationHours,
             NewEventForm.Keys.DURATION_MINUTES: durationMinutes,
-            # No TIMEZONE key: the zone is not an input on either form. The
-            # row's stored zone is carried by eventZoneName() instead, which
-            # is what convertToEventInfo reads.
+            # Normalized, NOT the raw column. PostedEvents.timezone is a free
+            # CharField and may hold the IANA spelling ("America/Chicago"),
+            # which the ChoiceField does not offer - handing it over raw renders
+            # the control with nothing selected and makes every submit fail
+            # "Select a valid choice", for a reason the user cannot act on. See
+            # acceptedZoneFor's own docstring. It returns None for a zone Echo
+            # cannot drive at all; the view blocks the form outright in that
+            # case (_editBlockedReason), so None never reaches a rendered page.
+            NewEventForm.Keys.TIMEZONE: acceptedZoneFor(event.timezone),
             NewEventForm.Keys.INSTRUCTIONS: event.instructions,
             NewEventForm.Keys.LOCATION_NAME: event.locationName,
             NewEventForm.Keys.ADDRESS: event.streetAddress,
@@ -705,11 +774,22 @@ class EditEventForm(NewEventForm):
             NewEventForm.Keys.ZIP_CODE: int(rawZip) if rawZip.isdigit() else None,
         }
 
-    def eventZoneName(self) -> str:
+    def defaultZoneName(self) -> str:
         """This row's own stored zone, not the chapter default.
 
-        An edit must never move an event to another clock as a side effect of
-        changing something else, so the zone the row was published in wins.
+        An edit must never move an event to another clock as a SIDE EFFECT of
+        changing something else, so the zone the row was published in is what
+        this form falls back to and what initialFromEvent pre-selects. A user
+        who deliberately changes the control still wins - eventZoneName() reads
+        the submitted choice first - which is a different thing from a silent
+        move: it shows up on the confirmation screen as a Time change, because
+        eventDiff._timeChanged compares the zone as well as the instants.
+
+        Note the fixed-point property this preserves: because the pre-selected
+        value IS the stored zone, an untouched submit posts the stored zone back
+        and the zone does not move. Forcing CHAPTER_ACCEPTED_ZONE here instead
+        would drag every non-Central row to Central on any edit at all.
+
         acceptedZoneFor normalizes the IANA spelling the column may hold back
         to the alias TZ_TO_AN_TZ / TZ_TO_ZOOM_TZ require; it returns None for a
         zone Echo does not handle, but the view refuses to open the form at all
