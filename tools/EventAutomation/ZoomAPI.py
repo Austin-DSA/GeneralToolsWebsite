@@ -59,6 +59,12 @@ class Constants:
         def MEETING_DELETE_ENDPOINT(meetingId: int) -> str:
             return f"https://api.zoom.us/v2/meetings/{meetingId}"
 
+        # Same URL as MEETING_DELETE_ENDPOINT (Zoom's per-meeting resource is one
+        # path for GET/PATCH/DELETE) but kept as its own function so updateMeeting
+        # doesn't borrow a name that says "delete".
+        def MEETING_BY_ID_ENDPOINT(meetingId: int) -> str:
+            return f"https://api.zoom.us/v2/meetings/{meetingId}"
+
         QUERY_PARAM_FROM_DATE = "from"
         QUERY_PARAM_TO_DATE = "to"
         QUERY_PARAM_TIMEZONE = "timezone"
@@ -137,6 +143,30 @@ class ZoomConfig:
     accountId: str
     clientId: str
     clientSecret: str
+
+
+class _Unset:
+    """Sentinel meaning "caller did not mention this field" in a partial update.
+
+    ``None`` can't play this role for updateMeeting's fields: every one of
+    them (topic, start time, duration) is a required field on a scheduled
+    Zoom meeting, so unlike GoogleCalendarAPI's description/location there is
+    no field here a caller would legitimately want to blank out. But the
+    convention needs to match GoogleCalendarAPI.updateEvent's, since both
+    exist to satisfy the same "PATCH only what changed" rule, and a future
+    Zoom field (e.g. an optional agenda) could need the clear-vs-unchanged
+    distinction even if none of today's fields do. Using a real sentinel now
+    means that field can be added later without a signature change that
+    silently reinterprets old call sites' ``None`` as "clear this".
+    """
+
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+# Module-level singleton, exported so EventAutomationDriver (or tests) can
+# call updateMeeting without conjuring their own placeholder.
+UNSET = _Unset()
 
 
 # TODO: Handle Bad Responses gracefully
@@ -441,6 +471,57 @@ class ZoomAPI:
     def deleteMeeting(self, id: int) :
         logger.info("ZoomAPI: Deleteing meeting %d", id)
         req = requests.delete(Constants.Meetings.MEETING_DELETE_ENDPOINT(id), headers=self._headersForRequest())
+        req.raise_for_status()
+
+    @_accessTokenRequired
+    def updateMeeting(
+        self,
+        id: int,
+        title=UNSET,
+        start=UNSET,
+        duration=UNSET,
+    ) -> None:
+        """PATCH only the fields the caller actually passed.
+
+        Every parameter defaults to the module ``UNSET`` sentinel rather than
+        ``None``. Zoom's PATCH endpoint already has field-level semantics
+        server-side (omitted keys are left alone) - this method's whole job
+        is making sure "the caller didn't mention this field" and "the field
+        is absent from the request" are the same thing, so nothing here ever
+        builds a full-object body from a partially-filled dataclass and
+        clobbers a direct edit someone made in the Zoom UI (see CLAUDE.md
+        §4.5). Call with no optional args to send an empty PATCH (a no-op,
+        still cheap - useful as a liveness probe for the meeting id).
+
+        `start`, when supplied, must be a `DateTimeWithAcceptedTimeZone` -
+        this is what makes a naive `datetime.datetime` a hard rejection
+        instead of a silent, wrong-zone PATCH.
+        """
+        body = {}
+        if title is not UNSET:
+            body[Constants.Meetings.CREATE_TOPIC] = title
+        if start is not UNSET:
+            if not isinstance(start, DateTimeWithAcceptedTimeZone):
+                raise TypeError(
+                    "ZoomAPI.updateMeeting: start must be a "
+                    "DateTimeWithAcceptedTimeZone, not a naive/raw datetime "
+                    f"(got {type(start).__name__})"
+                )
+            body[Constants.Meetings.CREATE_START_TIME] = start.wallIso()
+            body[Constants.Meetings.CREATE_START_TIMEZONE] = TZ_TO_ZOOM_TZ[start.zoneName]
+        if duration is not UNSET:
+            body[Constants.Meetings.CREATE_DURATION] = duration.seconds // 60
+
+        if not body:
+            logger.info("ZoomAPI: updateMeeting %d called with no changed fields, skipping request", id)
+            return
+
+        logger.info("ZoomAPI: Patching meeting %d, changed fields %s", id, list(body.keys()))
+        req = requests.patch(
+            Constants.Meetings.MEETING_BY_ID_ENDPOINT(id),
+            headers=self._headersForRequest(),
+            json=body,
+        )
         req.raise_for_status()
 
     @_accessTokenRequired

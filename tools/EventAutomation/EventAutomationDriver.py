@@ -8,6 +8,7 @@ import traceback
 from . import ActionNetworkAutomation
 from . import GoogleCalendarAPI
 from . import ZoomAPI
+from . import eventText
 
 from ..timezones import DateTimeWithAcceptedTimeZone
 
@@ -43,6 +44,12 @@ class Result:
     gCalLink: str | None = None
     zoomLink: str | None = None
     zoomAccount: str | None = None
+    # Stable remote ids, as opposed to the human-facing links above. Needed by
+    # any later update or cancel; see PostedEvents for why links alone are not
+    # enough. AN has no equivalent - the Selenium path never sees an id, and the
+    # manage link is the handle an edit uses instead.
+    zoomMeetingId: str | None = None
+    gCalEventId: str | None = None
 
     # Results if there is a conflict
     conflicts: typing.List[Conflict] = dataclasses.field(default_factory=list)
@@ -170,6 +177,10 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
             )
             result.zoomLink = zoomLink
             result.zoomAccount = zoomAccount.email
+            # createMeeting has always returned the id - it was used for the
+            # cleanup closure below and then dropped, so nothing downstream could
+            # ever update or delete the meeting. Carry it out on the Result.
+            result.zoomMeetingId = str(meetingId)
             def zoomCleanup(zoomApi, id):
                 def f():
                     logger.info("Cleaning up created zoom meeting")
@@ -189,7 +200,7 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
                 zip=eventInfo.zip,
                 description=eventInfo.description,
                 country=eventInfo.country,
-                insturctions=f"Zoom: {result.zoomLink} \n\n {eventInfo.instructions}" if eventInfo.zoomRequired else eventInfo.instructions,
+                insturctions=eventText.composeInstructions(eventInfo.instructions, result.zoomLink, eventInfo.zoomRequired),
                 zoomLink= result.zoomLink if eventInfo.zoomRequired else None,
                 anEventType=eventInfo.eventType
             ),
@@ -198,16 +209,17 @@ def publishEvent(eventInfo: EventInfo, config: Config) -> Result:
         result.anManageLink = anEventConfirmInfo.manageLink
         result.anShareLink = anEventConfirmInfo.directLink
         # Schedule Google Calendar
-        gCalLink = gCalAPI.createEvent(
+        gCalEventId, gCalLink = gCalAPI.createEvent(
             GoogleCalendarAPI.Event(
                 title=eventInfo.title,
                 start=eventInfo.start,
                 end=eventInfo.end,
-                description=f'RSVP: <a href="{anEventConfirmInfo.directLink}">{anEventConfirmInfo.directLink}</a> \n\n {eventInfo.description}',
+                description=eventText.composeDescription(eventInfo.description, anEventConfirmInfo.directLink),
                 location=f"{eventInfo.streetAddress}, {eventInfo.city}, {eventInfo.state} {eventInfo.zip}",
             )
         )
         result.gCalLink = gCalLink
+        result.gCalEventId = gCalEventId
         result.type = Result.ResultType.PUBLISHED
         return result
 

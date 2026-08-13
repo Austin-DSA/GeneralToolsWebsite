@@ -8,6 +8,14 @@ PUBLISH_EVENT = _publicPermissionName(_PUBLISH_EVENT)
 _VIEW_PUBLISHED_EVENTS = "viewPublishedEventList"
 VIEW_PUBLISHED_EVENTS = _publicPermissionName(_VIEW_PUBLISHED_EVENTS)
 
+# Full CRUD on Events plan §4.6: gate UPDATE/CANCEL jobs the same way publish
+# is gated - a Django permission for the action, plus (in tasks.py) the
+# EventOwners.authorizers / requester-edit check for which event.
+_EDIT_EVENT = "editEvent"
+EDIT_EVENT = _publicPermissionName(_EDIT_EVENT)
+_CANCEL_EVENT = "cancelEvent"
+CANCEL_EVENT = _publicPermissionName(_CANCEL_EVENT)
+
 _REQUEST_DELEGATED_EVENT = "requestDelegatedEvent"
 REQUEST_DELEGATED_EVENT = _publicPermissionName(_REQUEST_DELEGATED_EVENT)
 _APPROVE_DELEGATED_EVENT = "approveDelegatedEvent"
@@ -30,8 +38,9 @@ APPROVE_ACCESS_REQUEST = _publicPermissionName(_APPROVE_ACCESS_REQUEST)
 # A permission missing from every tuple lands in "Other", so new permissions
 # stay visible even before they're categorized here.
 PERMISSION_CATEGORIES = (
-    ("Events", (_PUBLISH_EVENT, _VIEW_PUBLISHED_EVENTS, _REQUEST_DELEGATED_EVENT,
-                _APPROVE_DELEGATED_EVENT, _VIEW_DELEGATED_EVENTS, _MANAGE_EVENT_OWNERS)),
+    ("Events", (_PUBLISH_EVENT, _EDIT_EVENT, _CANCEL_EVENT, _VIEW_PUBLISHED_EVENTS,
+                _REQUEST_DELEGATED_EVENT, _APPROVE_DELEGATED_EVENT, _VIEW_DELEGATED_EVENTS,
+                _MANAGE_EVENT_OWNERS)),
     ("Link Trees", (_MANAGE_LINK_TREE, _VIEW_LINK_METRICS)),
     ("Access", (_APPROVE_ACCESS_REQUEST,)),
 )
@@ -77,6 +86,8 @@ class PermissionRights(models.Model):
 
         permissions = (
             (_PUBLISH_EVENT, 'Allowed to publish events'),
+            (_EDIT_EVENT, 'Allowed to edit published events'),
+            (_CANCEL_EVENT, 'Allowed to cancel published events'),
             (_REQUEST_DELEGATED_EVENT, 'Allowed to request delegated events'),
             (_APPROVE_DELEGATED_EVENT, 'Allowed to approve delegated events'),
             (_VIEW_DELEGATED_EVENTS, 'Allowed to view delegated events'),

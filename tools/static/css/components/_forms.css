@@ -25,6 +25,36 @@
 .form-row textarea:not(.form-field):focus {
   @apply outline-none border-primary ring-2 ring-primary/20;
 }
+/* Disabled controls. Without this they are nearly indistinguishable from
+   editable ones: .form-field sets an explicit bg-white, which overrides the
+   browser's default grey-out for :disabled. A locked field that looks
+   editable reads as a bug, so restate the disabled look ourselves. Covers
+   both the .form-field widgets and the bare contrib-form widgets handled
+   above. */
+.form-field:disabled,
+.form-row input:disabled,
+.form-row select:disabled,
+.form-row textarea:disabled {
+  @apply bg-neutral-100 border-neutral-200 text-secondary cursor-not-allowed;
+}
+/* Locked rows (see .badge-locked): a field deliberately not editable here,
+   as opposed to one that is merely empty. The left rule is what makes the
+   group scannable without reading every help string. */
+.form-row-locked {
+  @apply border-l-2 border-neutral-200 pl-3;
+}
+.form-row-locked label {
+  @apply flex items-center gap-2;
+}
+/* Static stand-in for a locked field with no real control to disable (owner
+   is deleted from the form entirely, not just disabled - see EditEventForm).
+   Matches the disabled look above so the two read as one category - including
+   the cursor, which a <span> does not get from :disabled the way a real
+   control does, so it has to be stated here or hovering the owner row feels
+   editable even though it looks locked. */
+.form-field-static {
+  @apply block w-full max-w-xl rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 text-secondary cursor-not-allowed;
+}
 .form-errors {
   @apply text-danger text-sm;
 }
@@ -34,6 +64,94 @@
 .form-help {
   @apply text-sm text-secondary pt-1 max-w-xl;
 }
+/* Two inputs answering ONE question, side by side (the event form's duration
+   hours + minutes). The group heading is a <span>, not a <label>, because it
+   belongs to no single input - so it needs the label look applied by hand. */
+.form-row-heading {
+  @apply block text-sm font-medium text-secondary pb-1;
+}
+.field-pair {
+  @apply flex flex-wrap items-center gap-3 max-w-xl;
+}
+.field-pair-item {
+  /* basis, not a fixed width: the pair sits side by side on a normal form and
+     wraps to two lines on a narrow phone rather than squeezing a number input
+     down to something unusable. */
+  @apply flex items-center gap-2 flex-1;
+  flex-basis: 9rem;
+}
+/* Overrides .form-field's max-w-xl, which would otherwise let the first input
+   claim the whole row and push the second onto its own line. */
+.field-pair-item .form-field {
+  @apply flex-1 min-w-0 max-w-none;
+}
+/* Scoped to .form-row deliberately, for specificity: these are <label>
+   elements, so the bare `.field-pair-unit` (0,1,0) would LOSE to
+   `.form-row label` (0,1,1); `.form-row .field-pair-unit` is 0,2,0 and wins.
+   What that win is actually worth is pb-0 and font-weight 400 - a unit suffix
+   sitting AFTER its input must not carry the 4px bottom padding or the medium
+   weight that a heading ABOVE an input wants, or "hours" sits low and reads as
+   bold as the group heading.
+   Note it is NOT worth a display override, tempting as that looks: these are
+   children of a flex container, so their display is blockified whatever we ask
+   for. Setting `inline` here would be inert, and believing it does something
+   would send the next person hunting the wrong rule when a row breaks. */
+.form-row .field-pair-unit {
+  @apply text-sm text-secondary pb-0 flex-none;
+  font-weight: 400;
+}
+/* The other .field-pair shape: an input plus a small trailing CONTROL, rather
+   than two equal halves (the event form's start time + its timezone select).
+   The duration pair wants a 50/50 split; here the datetime input needs real
+   width and the select needs only its content. Both modifiers sit after
+   .field-pair-item on purpose - equal specificity, so source order is what
+   makes them win. */
+.field-pair-item-grow {
+  @apply flex-1 min-w-0;
+  flex-basis: 12rem;
+}
+.field-pair-item-tight {
+  /* flex: none also resets .field-pair-item's flex-basis: 9rem back to auto,
+     which is what content-sizes the item. */
+  @apply flex-none;
+}
+.field-pair-item-tight .form-field {
+  /* 0,2,0, matching `.field-pair-item .form-field` above - which would
+     otherwise apply its flex-1 here and stretch the select. */
+  @apply flex-none w-auto max-w-none;
+}
+/* A control that reads as label text until you touch it.
+   Used for the event form's timezone select, which sits inline beside the start
+   time. At rest it has to look like the parenthetical the start-time label used
+   to hardcode ("Start time (Central)") - that is exactly the information it
+   carries, and the answer is Central essentially always, so a second bordered
+   box there would be pure weight. The border and background arrive on hover and
+   focus so it is still discoverable as a control and not mistaken for static
+   text.
+   Applied ALONGSIDE .form-field, never instead of it: the bare-widget fallback
+   near the top of this file (`.form-row select:not(.form-field)`) is 0,2,1 and
+   would win over this rule, restoring the full-width bordered look. Keeping
+   .form-field on the widget means the only thing to beat is .form-field itself,
+   at equal specificity from further down the same file.
+   Note it overrides border-COLOR only and never border-width: the 1px from
+   .form-field stays, so the invisible border still occupies its space and the
+   control does not jump sideways when the hover rule below colors it in. Setting
+   `border-0` here and restoring it on hover would reflow the row on every
+   mouseover.
+   No display declaration here, deliberately. This is a flex child, so its
+   display is blockified whatever we ask for - .form-field's own `block` is
+   equally inert - and a rule that does nothing would send the next person
+   hunting it when a row breaks. Same reasoning as .field-pair-unit above. */
+.form-field-quiet {
+  @apply w-auto max-w-none border-transparent bg-transparent px-2 text-secondary cursor-pointer;
+}
+.form-field-quiet:hover {
+  @apply border-neutral-300 bg-white text-dark;
+}
+.form-field-quiet:focus {
+  @apply outline-none border-primary bg-white text-dark ring-2 ring-primary/20;
+}
+
 /* Checkbox rows: box and label on one line, help text underneath.
    Declared after .form-row so its label rule wins on equal specificity. */
 .form-row-checkbox label {

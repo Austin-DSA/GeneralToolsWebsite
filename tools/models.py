@@ -23,10 +23,56 @@ from .timezones import DateTimeWithAcceptedTimeZone
 EVENT_LEAD_ROLE_GROUP = "Event Leads"
 EVENT_LEAD_PERMISSIONS = (
     permissions.PUBLISH_EVENT,
+    permissions.EDIT_EVENT,
+    permissions.CANCEL_EVENT,
     permissions.VIEW_PUBLISHED_EVENTS,
     permissions.VIEW_DELEGATED_EVENTS,
     permissions.APPROVE_DELEGATED_EVENT,
 )
+
+
+def syncEventLeadGroupPermissions() -> "Group | None":
+    """Idempotently reconcile the Event Leads role group's permissions
+    against EVENT_LEAD_PERMISSIONS.
+
+    Two known traps motivate this (Full CRUD on Events plan §4.6):
+
+    1. `_grantEventLeadRole` below only seeds the group's permission bundle
+       the FIRST time the group is created (`if created:`). A brand new
+       install gets every current EVENT_LEAD_PERMISSIONS entry for free the
+       first time someone is granted an owner via grantTo(). But in prod the
+       group already exists from before editEvent/cancelEvent were added, so
+       those new permissions would otherwise never reach it - only a
+       superuser could use the edit/cancel feature.
+    2. A data migration that grants a new permission to a group silently
+       no-ops, because `post_migrate` creates the Permission rows only AFTER
+       all migrations finish. So this is NOT a data migration - it is called
+       from a `post_migrate` hook (tools/apps.py) instead, which runs after
+       the Permission rows already exist, plus from the
+       `sync_event_lead_group` management command for an explicit/manual run.
+
+    Deliberately a RECONCILE, not a create-if-missing: if the group doesn't
+    exist yet there is nothing to reconcile (a fresh grantTo() call creates it
+    with the full current permission set via `_grantEventLeadRole`), and
+    unconditionally pre-creating "Event Leads" here would make it appear
+    before anyone has ever granted it - which some tests (e.g. the
+    Group.objects.count() assertions in test_manage_groups.py) don't expect
+    and shouldn't have to.
+
+    Additive only (`.add()`, never `.set()`): this only ever grants the
+    permissions EVENT_LEAD_PERMISSIONS names, never removes anything an admin
+    may have added to the group by hand. Safe to call repeatedly - a second
+    call is a no-op.
+    """
+    roleGroup = Group.objects.filter(name=EVENT_LEAD_ROLE_GROUP).first()
+    if roleGroup is None:
+        return None
+    wanted = Permission.objects.filter(
+        codename__in=[name.split(".")[1] for name in EVENT_LEAD_PERMISSIONS],
+        content_type__app_label="tools",
+    )
+    roleGroup.permissions.add(*wanted)
+    return roleGroup
 
 
 class User(AbstractUser):
@@ -54,6 +100,12 @@ class EventOwners(models.Model):
 # List of all previously created events
 # All date-times are in UTC
 class PostedEvents(models.Model):
+    # Lifecycle of the published event itself, as opposed to PublishJob.Status
+    # which is the lifecycle of one attempt to change it.
+    class Status:
+        PUBLISHED = 0
+        CANCELLED = 1
+
     title = models.CharField(max_length=500)
     start = models.DateTimeField()
     end = models.DateTimeField()
@@ -80,11 +132,46 @@ class PostedEvents(models.Model):
     zoomAccount = models.CharField(max_length=100)
     zoomRequired = models.BooleanField(default=True)
 
+    # Which AN attendance type this was published as. DelegatedEvents has carried
+    # this since it was added; PostedEvents never did, which meant getEventInfo()
+    # below could not be called at all (EventInfo requires eventType and the call
+    # omitted it - a TypeError waiting for its first caller). Editing an AN event
+    # needs it too: ANAutomator has to re-select the attendance-type dropdown, and
+    # the value is not readable back from anything we stored. Rows published before
+    # this field existed are backfilled to HYBRID, which is the DelegatedEvents
+    # default and the common case, but WILL be wrong for in-person-only events.
+    eventType = models.IntegerField(default=ActionNetworkAutomation.ANTypes.HYBRID)
+
+    # Stable remote identifiers. Until now only the human-facing links were kept,
+    # which is enough to show someone the event but not to update or cancel it.
+    # Nullable rather than blank-string so "we never captured this" stays
+    # distinguishable from "this event genuinely has no Zoom meeting": the
+    # backfill can derive most of these from the links above, but not all of
+    # them (demo-box placeholder rows, zoomRequired=False rows).
+    zoomMeetingId = models.CharField(max_length=64, null=True, blank=True, default=None)
+    gCalEventId = models.CharField(max_length=1024, null=True, blank=True, default=None)
+
+    status = models.IntegerField(default=Status.PUBLISHED)
+    # Null on every row published before edit support existed - honest, and it
+    # reads as "never edited" rather than backdating a change that never happened.
+    updatedAt = models.DateTimeField(auto_now=True, null=True)
+
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, blank=True, null=True, related_name="postedEventCreator")
     authorizer = models.ForeignKey(User, on_delete=models.SET_NULL, blank=True, null=True, related_name="postedEventAuthorizer")
     reason = models.TextField()
 
     owner = models.ForeignKey(EventOwners, on_delete=models.SET_NULL, blank=True, null=True)
+
+    def getStatusAsString(self) -> str:
+        if self.status == PostedEvents.Status.PUBLISHED:
+            return "Published"
+        elif self.status == PostedEvents.Status.CANCELLED:
+            return "Cancelled"
+        else:
+            return f"Unknown {self.status}"
+
+    def isCancelled(self) -> bool:
+        return self.status == PostedEvents.Status.CANCELLED
 
     def getCreatorName(self) -> str:
         if self.creator is None:
@@ -106,9 +193,42 @@ class PostedEvents(models.Model):
     
     def getStartLocalizedStr(self) -> str:
         return self.getStartLocalized().strftime(utils.DATE_TIME_FORMAT)
-    
+
     def getEndLocalizedStr(self) -> str:
         return self.getEndLocalized().strftime(utils.DATE_TIME_FORMAT)
+
+    def getStartReadableStr(self) -> str:
+        """On-page start time - see utils.formatEventDateTime. The precise
+        getStartLocalizedStr is kept for emails and anywhere an unambiguous
+        absolute stamp beats a readable one."""
+        return utils.formatEventDateTime(self.getStartLocalized())
+
+    def getEndReadableStr(self) -> str:
+        return utils.formatEventDateTime(self.getEndLocalized())
+
+    def getDurationStr(self) -> str:
+        """How long this event runs ("1h 30m"), or "" if the stored end is not
+        after the stored start. Localizing both sides rather than subtracting
+        the raw UTC columns is deliberate: it is the same instant either way,
+        but it keeps this method honest if the columns ever differ in
+        awareness."""
+        return utils.formatDuration(self.getStartLocalized(), self.getEndLocalized())
+
+    def getUpdatedAtLocalizedStr(self) -> str:
+        """The "last edited" stamp in the EVENT's timezone, not the server's.
+
+        settings.TIME_ZONE is "UTC", so rendering updatedAt directly in a
+        template shows UTC - which on a page where every other time is already
+        localized reads as a wrong time rather than a different zone. Empty
+        string when never edited; the template decides what to say about that
+        (rows published before edit support exist with this null, and
+        backdating them would invent a change that never happened)."""
+        if self.updatedAt is None:
+            return ""
+        utcTime = self.updatedAt
+        if utcTime.tzinfo is None or utcTime.tzinfo.utcoffset(utcTime) is None:
+            utcTime = pytz.utc.localize(utcTime)
+        return utcTime.astimezone(pytz.timezone(self.timezone)).strftime(utils.DATE_TIME_FORMAT)
 
     def getStartLocalized(self) -> datetime.datetime:
         utcTime = self.start
@@ -142,6 +262,7 @@ class PostedEvents(models.Model):
                          description=self.description,
                          instructions=self.instructions,
                          country=self.country,
+                         eventType=self.eventType,
                          zoomRequired=self.zoomRequired)
 
 
@@ -229,6 +350,17 @@ class DelegatedEvents(models.Model):
     def getEndLocalizedStr(self) -> str:
         return self.getEndLocalized().strftime(utils.DATE_TIME_FORMAT)
 
+    # Same three display helpers as PostedEvents, duplicated because the two
+    # models already duplicate the whole localization block above them.
+    def getStartReadableStr(self) -> str:
+        return utils.formatEventDateTime(self.getStartLocalized())
+
+    def getEndReadableStr(self) -> str:
+        return utils.formatEventDateTime(self.getEndLocalized())
+
+    def getDurationStr(self) -> str:
+        return utils.formatDuration(self.getStartLocalized(), self.getEndLocalized())
+
     def getStartLocalized(self) -> datetime.datetime:
         utcTime = self.start
         # If naiive add in the UTC info
@@ -286,6 +418,12 @@ class PublishJob(models.Model):
     class Kind:
         DIRECT = 0
         DELEGATED = 1
+        # Full CRUD on Events plan §5.2: generalize PublishJob rather than
+        # build a parallel model. Phase 2 (job machinery) only - the AN
+        # Selenium update/cancel driver calls these kinds need are Phase 4,
+        # blocked on spikes S2/S3 (see EventAutomation/CLAUDE.md and the plan).
+        UPDATE = 2
+        CANCEL = 3
 
     # Schema version stamped into every payload; publishEventJob refuses any
     # other version so a future schema change fails loudly instead of
@@ -294,7 +432,15 @@ class PublishJob(models.Model):
     # literal local WALL time (naive ISO), with the zone carried in "timezone"
     # and reapplied on rehydrate. Any v1 job still queued is rejected rather
     # than misread.
+    #
+    # DIRECT/DELEGATED (publish) only. UPDATE and CANCEL get their OWN version
+    # counters below (plan §5.2) - do NOT bump this one for their sake. The
+    # worker hard-rejects a mismatched version, so a blanket bump here would
+    # strand any publish job already queued at deploy time for zero benefit to
+    # kinds that don't share this payload shape's history.
     PAYLOAD_VERSION = 2
+    UPDATE_PAYLOAD_VERSION = 1
+    CANCEL_PAYLOAD_VERSION = 1
 
     kind = models.IntegerField()
     status = models.IntegerField(default=Status.PENDING)
@@ -305,6 +451,33 @@ class PublishJob(models.Model):
     # timezone, mirroring the localize-then-strip the views used to do inline.
     conflicts = models.JSONField(default=list, blank=True)
     errorMessage = models.TextField(blank=True)
+
+    # --- Per-system outcomes (plan §4.3) ------------------------------------
+    #
+    # An UPDATE touches three remote systems with no transaction across them,
+    # and - unlike publish's Zoom -> AN -> gCal ordering - no ordering that
+    # buys near-atomicity. Any one system can half-apply independently of the
+    # others, so each gets its own PENDING/OK/FAILED/SKIPPED + error string.
+    #
+    # Represented as JSON (like `conflicts` above), not as 3 x (status, error)
+    # column pairs: the shape is a small, uniform, read-mostly blob that only
+    # the status page consumes to render three badges, and JSON keeps adding
+    # or removing a system a data change here instead of another migration -
+    # consistent with how `conflicts` and `payload` are already handled on
+    # this same model. A real column would earn its place if this needed to
+    # be queried/filtered in bulk, which it doesn't.
+    SYSTEM_ACTION_NETWORK = "actionNetwork"
+    SYSTEM_ZOOM = "zoom"
+    SYSTEM_GOOGLE_CALENDAR = "googleCalendar"
+    SYSTEMS = (SYSTEM_ACTION_NETWORK, SYSTEM_ZOOM, SYSTEM_GOOGLE_CALENDAR)
+
+    class SystemOutcomeStatus:
+        PENDING = "PENDING"
+        OK = "OK"
+        FAILED = "FAILED"
+        SKIPPED = "SKIPPED"
+
+    systemOutcomes = models.JSONField(default=dict, blank=True)
 
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, blank=True, null=True, related_name="publishJobsCreated")
     owner = models.ForeignKey(EventOwners, on_delete=models.SET_NULL, blank=True, null=True, related_name="publishJobs")
@@ -336,14 +509,44 @@ class PublishJob(models.Model):
             return "Direct"
         elif self.kind == PublishJob.Kind.DELEGATED:
             return "Delegated"
+        elif self.kind == PublishJob.Kind.UPDATE:
+            return "Update"
+        elif self.kind == PublishJob.Kind.CANCEL:
+            return "Cancel"
         else:
             return f"Unknown {self.kind}"
+
+    @staticmethod
+    def expectedPayloadVersion(kind: int) -> int:
+        """Which PAYLOAD_VERSION constant a given kind's payload must match.
+        Kept as one lookup so the worker's version check (tasks.py) and any
+        future payload builder read from the same source of truth (plan §5.2 -
+        each kind gets its own version counter, not one shared one)."""
+        if kind == PublishJob.Kind.UPDATE:
+            return PublishJob.UPDATE_PAYLOAD_VERSION
+        elif kind == PublishJob.Kind.CANCEL:
+            return PublishJob.CANCEL_PAYLOAD_VERSION
+        return PublishJob.PAYLOAD_VERSION
 
     def isTerminal(self) -> bool:
         return self.status in PublishJob.TERMINAL_STATUSES
 
     def getStatusUrl(self) -> str:
         return reverse("publish-status", kwargs={"jobId": self.id})
+
+    def getSystemOutcome(self, system: str) -> dict:
+        """The recorded outcome for one system, defaulting to PENDING/no-error
+        for a system nothing has written yet (e.g. a job that hasn't run)."""
+        return (self.systemOutcomes or {}).get(
+            system, {"status": PublishJob.SystemOutcomeStatus.PENDING, "error": ""}
+        )
+
+    def setSystemOutcome(self, system: str, status: str, error: str = "") -> None:
+        """Record one system's outcome. Does not save() - callers batch their
+        writes and save once, same as every other field on this model."""
+        outcomes = dict(self.systemOutcomes or {})
+        outcomes[system] = {"status": status, "error": error}
+        self.systemOutcomes = outcomes
 
     def getResultContext(self) -> dict:
         """The template context for this job's terminal status - a thin,
@@ -353,13 +556,20 @@ class PublishJob(models.Model):
         shapes the data those existing templates already expect."""
         if self.status == PublishJob.Status.PUBLISHED:
             event = self.postedEvent
-            return {
+            context = {
                 "anShareLink": event.anShareLink if event else "",
                 "anManageLink": event.anManageLink if event else "",
                 "gCalLink": event.gCalLink if event else "",
                 "zoomLink": event.zoomLink if event else "",
                 "zoomAccount": event.zoomAccount if event else "",
             }
+            if self.kind in (PublishJob.Kind.UPDATE, PublishJob.Kind.CANCEL):
+                # The three-badge, per-system view (plan §4.3) - only
+                # meaningful for the kinds that can partially apply.
+                context["systemOutcomes"] = {
+                    system: self.getSystemOutcome(system) for system in PublishJob.SYSTEMS
+                }
+            return context
         if self.status in (PublishJob.Status.CONFLICT, PublishJob.Status.UNRESOLVEABLE):
             return {"conflicts": [
                 {

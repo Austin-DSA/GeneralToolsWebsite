@@ -1,0 +1,30 @@
+{% comment %} Hours and minutes are ONE question - "how long is this event" -
+so they render as a single row under a single "Duration" heading. Two stacked
+rows read as two unrelated fields, and put the reader's eye through a full
+label/input cycle to answer half a question.
+
+Included by every template that renders an event form (create, delegated
+create, edit). Those templates' generic field loops skip both field names and
+defer here, so the markup cannot drift between them.
+
+Each half keeps its own data-field attribute, because that is how the create
+templates' JS and the edit template's hidden-row logic address fields by name.
+The unit labels are real <label for=...> elements rather than plain text so
+each input is still named for a screen reader; the group heading above them is
+a <span>, since it belongs to no single input. {% endcomment %}
+<div class="form-row" data-field="duration">
+  <span class="form-row-heading">Duration</span>
+  <div class="field-pair">
+    <div class="field-pair-item" data-field="{{ hoursField.name }}">
+      {{ hoursField }}
+      <label for="{{ hoursField.id_for_label }}" class="field-pair-unit">hours</label>
+    </div>
+    <div class="field-pair-item" data-field="{{ minutesField.name }}">
+      {{ minutesField }}
+      <label for="{{ minutesField.id_for_label }}" class="field-pair-unit">minutes</label>
+    </div>
+  </div>
+  {% if hoursField.help_text %}<div class="form-help">{{ hoursField.help_text }}</div>{% endif %}
+  {% if hoursField.errors %}<div class="form-errors">{{ hoursField.errors }}</div>{% endif %}
+  {% if minutesField.errors %}<div class="form-errors">{{ minutesField.errors }}</div>{% endif %}
+</div>

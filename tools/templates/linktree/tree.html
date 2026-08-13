@@ -1,4 +1,5 @@
 {% load static %}
+{% load static_tags %}
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -20,7 +21,8 @@
     <link rel="icon" href="{% static 'images/favicon-32.png' %}" sizes="32x32" />
     <link rel="icon" href="{% static 'images/bat-circle-red.svg' %}" type="image/svg+xml" />
     <link rel="apple-touch-icon" sizes="180x180" href="{% static 'images/apple-touch-icon.png' %}" />
-    <link rel="stylesheet" href="{% static 'css/output.css' %}" />
+    {% comment %} versionedStatic, not static - see base.html. {% endcomment %}
+    <link rel="stylesheet" href="{% versionedStatic 'css/output.css' %}" />
     <style>
       /* Self-contained so the public page renders correctly even if the
          standalone Tailwind watcher hasn't recompiled output.css. Brand colors

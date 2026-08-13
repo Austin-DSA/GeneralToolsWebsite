@@ -7,6 +7,7 @@ points at a terminal status page. PENDING-state tests therefore create the
 job row directly and never enqueue.
 """
 import datetime
+import re
 from unittest.mock import patch
 
 import pytz
@@ -40,9 +41,13 @@ def eventFormData(ownerName):
         "title": "Reading Group",
         "description": "Chapter reading group",
         "eventType": "1",  # VIRTUAL
-        "timezone": "US/Central",  # the form's choices are US/* aliases, not IANA names
+        # The chapter zone, which is also what the form pre-selects - a browser
+        # submitting this form untouched posts exactly this.
+        "timezone": "US/Central",
         "startTime": "2030-07-01T18:00",
-        "endTime": "2030-07-01T19:00",
+        # Length is two inputs; the form derives the end from their sum.
+        "durationHours": "1",
+        "durationMinutes": "0",
         "instructions": "Zoom link to follow",
         "city": "Austin",
         "state": "TX",
@@ -132,6 +137,152 @@ class NewEventEnqueueTests(LoginClientMixin, TestCase):
     def setUp(self):
         self.publisher = UserFactory.make("publisher", perms=("publishEvent",))
         self.owner = makeOwner("Education Committee", authorizers=[self.publisher])
+
+    def test_the_blank_form_offers_hours_and_minutes_instead_of_an_end_time(self):
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        self.assertIn('name="durationHours"', body)
+        self.assertIn('name="durationMinutes"', body)
+        self.assertNotIn('name="endTime"', body)
+        # The default is pre-selected rather than left on the first option by
+        # accident - the same class of bug the timezone field had. Anchored to
+        # the hours input specifically: a bare assertIn('value="1"') matches
+        # any attribute anywhere on the page (a select option, a hidden id, a
+        # pagination link) and so would pass with the field defaulting to
+        # blank.
+        hoursInput = re.search(r'<input[^>]*name="durationHours"[^>]*>', body)
+        self.assertIsNotNone(hoursInput, "durationHours input not rendered")
+        self.assertIn('value="1"', hoursInput.group(0))
+        self.assertIn('<option value="0" selected>0</option>', body)
+
+    def test_hours_and_minutes_render_as_one_row_not_two(self):
+        """They answer one question. Two stacked rows read as two unrelated
+        fields - and the shared partial is what keeps create, delegated-create
+        and edit from drifting apart on this."""
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        self.assertIn('data-field="duration"', body)
+        self.assertIn('class="form-row-heading">Duration<', body)
+        # Both inputs live inside the single pair container...
+        pairStart = body.index('class="field-pair"')
+        pairEnd = body.index('data-field="instructions"')
+        pair = body[pairStart:pairEnd]
+        self.assertIn('name="durationHours"', pair)
+        self.assertIn('name="durationMinutes"', pair)
+        # ...and neither got its own form-row, which is what stacking looks like.
+        self.assertNotIn('<div class="form-row" data-field="durationHours"', body)
+        self.assertNotIn('<div class="form-row" data-field="durationMinutes"', body)
+
+    def test_the_hours_input_is_a_whole_number_with_no_upper_bound(self):
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        hoursInput = re.search(r"<input[^>]*name=\"durationHours\"[^>]*>", body)
+        self.assertIsNotNone(hoursInput, "durationHours did not render as an input")
+        rendered = hoursInput.group(0)
+        self.assertIn('type="number"', rendered)
+        self.assertIn('step="1"', rendered)
+        self.assertIn('min="0"', rendered)
+        self.assertNotIn("max=", rendered)
+
+    def test_the_timezone_picker_renders_and_defaults_to_central(self):
+        """Garrigan's review on PR #39: keep the picker (Echo is deployable by
+        other chapters, and events sometimes line up across zones) but default it
+        to Central. A revision in between deleted the field outright.
+
+        The default is asserted on the RENDERED page rather than on
+        field.initial, because that is the only place the ChoiceField.initial
+        trap is visible: an initial that is not one of the choice values leaves
+        every <option> unselected and the browser silently falls back to the
+        first one. Both readings pass on field.initial alone.
+        """
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        self.assertIn('name="timezone"', body)
+        self.assertIn('<option value="US/Central" selected>Central</option>', body)
+        for zone in ("US/Eastern", "US/Mountain", "US/Pacific"):
+            with self.subTest(zone=zone):
+                self.assertIn(f'value="{zone}"', body)
+
+    def test_the_timezone_picker_is_inline_and_quiet_not_a_row_of_its_own(self):
+        """The point of the redesign, and the thing a future "let's tidy the
+        form" pass would undo. A full-width labelled row for a question whose
+        answer is Central essentially always is what made the original feel like
+        clutter and got it deleted. It now sits inside the start-time row and
+        wears .form-field-quiet, so it reads as the parenthetical the startTime
+        label used to hardcode.
+
+        Checked structurally: the select must appear between the start-time row's
+        opening tag and the duration row that follows it. A substring check for
+        the class alone would still pass if the control were moved back out into
+        its own row with the styling left on.
+        """
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        startRow = body.index('data-field="startTime"')
+        durationRow = body.index('data-field="duration"')
+        selectAt = body.index('name="timezone"')
+        self.assertLess(startRow, selectAt)
+        self.assertLess(selectAt, durationRow)
+        self.assertIn("form-field-quiet", body)
+        # And the label it replaced is gone, so the clock is named once.
+        self.assertNotIn("Start time (Central)", body)
+
+    def test_the_seeded_start_lands_on_a_quarter_hour_the_form_would_accept(self):
+        """The old seed was datetime.now(), so the page opened on an arbitrary
+        minute that clean_startTime would itself reject on submit."""
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        seeded = re.search(r'name="startTime"[^>]*value="([^"]+)"', body)
+        self.assertIsNotNone(seeded, "startTime rendered with no value at all")
+        self.assertIn(int(seeded.group(1)[-2:]), (0, 15, 30, 45))
+
+    def test_the_fifteen_minute_rule_is_stated_on_the_create_form_too(self):
+        """It was only rendered on the edit template - the create template had
+        no help_text branch, so the text existed in forms.py and was invisible."""
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        self.assertIn("Must land on a 15-minute mark", body)
+        self.assertIn('step="900"', body)
+
+    def test_the_page_ships_the_script_that_snaps_a_typed_minute(self):
+        """step="900" only drives the native spinner - a typed 8:46 sails
+        through it. base.html keys the snap off that attribute, so the two have
+        to keep agreeing about the selector."""
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        self.assertIn("""input[type="datetime-local"][step="900"]""", body)
+
+    def test_the_snap_is_bound_by_delegation_not_by_scanning_for_the_inputs(self):
+        """The version of this that shipped first was dead on arrival.
+
+        base.html's script block is parsed BEFORE <main>, so a
+        querySelectorAll over the form inputs matches nothing, binds nothing,
+        and the snap never runs - while the test above still passes, because
+        the selector string is right there in the page. A test cannot execute
+        the JS, so pin the one structural property that makes the binding
+        independent of parse order: the listener is on `document`, and the
+        selector is used to filter an event target rather than to collect
+        elements up front.
+        """
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        self.assertIn('document.addEventListener("change"', body)
+        self.assertIn("""input.matches('input[type="datetime-local"][step="900"]')""", body)
+        self.assertNotIn(
+            """document.querySelectorAll('input[type="datetime-local"]""",
+            body,
+            "back to a parse-time scan - this binds nothing, <main> is not parsed yet",
+        )
+
+    def test_the_help_note_is_not_swallowed_by_a_leaked_template_comment(self):
+        """The comment above the help_text branch was a multi-line short
+        comment, which Django does not treat as a comment at all - it printed
+        above every field on the form."""
+        self.loginAs(self.publisher)
+        body = self.client.get(reverse("new-event")).content.decode()
+        self.assertNotIn("{#", body)
+        self.assertNotIn("#}", body)
+        self.assertNotIn("Rendered here as well", body)
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
     @patch("tools.tasks.EventAutomationDriver.publishEvent")

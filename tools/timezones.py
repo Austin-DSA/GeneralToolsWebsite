@@ -46,6 +46,29 @@ TZ_TO_ZOOM_TZ = {
     'US/Pacific' : "America/Los_Angeles"
 }
 
+# The zone a NEW event is published in unless the organiser picks another one.
+# The chapter is in Austin, so this is the answer essentially always - it is the
+# DEFAULT, not the only option. An earlier revision removed the picker entirely
+# and hardcoded this; that was reverted on review of PR #39, because Echo is
+# meant to be deployable by other chapters and a chapter event is sometimes
+# scheduled to line up with one in another zone. What actually made the old
+# picker a liability was its PROMINENCE, not its existence - see
+# NewEventForm.timezone for how it is rendered now.
+#
+# This is NOT utils.CHAPTER_TIMEZONE, which is the IANA spelling
+# ("America/Chicago") used to reason about the chapter's own clock. This one
+# has to be an accepted ALIAS, because it is handed to
+# DateTimeWithAcceptedTimeZone and ends up in TZ_TO_AN_TZ[zoneName] /
+# TZ_TO_ZOOM_TZ[zoneName], both of which KeyError on the IANA name. The two
+# constants name the same real zone and are not interchangeable in code.
+#
+# Being an accepted alias is also what makes this usable as the form field's
+# `initial`: ChoiceField.initial must equal one of the choice VALUES, and the
+# choices are keyed on these aliases. See NewEventForm.timezone.
+CHAPTER_ACCEPTED_ZONE = 'US/Central'
+assert CHAPTER_ACCEPTED_ZONE in TZ_TO_AN_TZ, "chapter zone must be an accepted alias"
+assert CHAPTER_ACCEPTED_ZONE in TZ_TO_ZOOM_TZ, "chapter zone must have a Zoom mapping"
+
 class DateTimeWithAcceptedTimeZone:
     """A literal wall time plus the accepted IANA zone it is read in.
 

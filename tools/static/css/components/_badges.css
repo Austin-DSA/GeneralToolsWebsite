@@ -25,6 +25,13 @@
 .badge-unresolved {
   @apply bg-warning text-dark;
 }
+/* Field that is deliberately not editable on an edit form (see
+   .form-row-locked). Distinct class rather than reusing .badge-inactive:
+   "locked" is a property of the control, not a status of the record, and the
+   two will want to diverge. */
+.badge-locked {
+  @apply bg-neutral-200 text-secondary;
+}
 /* Owner lifecycle badge (Manage Event Owners) */
 .badge-expired {
   @apply text-white;

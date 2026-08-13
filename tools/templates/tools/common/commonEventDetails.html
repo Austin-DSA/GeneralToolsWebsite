@@ -1,7 +1,9 @@
 <dl class="detail-grid">
   <dt>Title</dt><dd>{{ object.title }}</dd>
-  <dt>Start</dt><dd>{{ object.getStartLocalizedStr }}</dd>
-  <dt>End</dt><dd>{{ object.getEndLocalizedStr }}</dd>
+  <dt>Start</dt><dd>{{ object.getStartReadableStr }}</dd>
+  <dt>End</dt><dd>{{ object.getEndReadableStr }}</dd>
+  {# Empty duration means the stored end is not after the start - show the gap rather than a fake "0m". #}
+  <dt>Duration</dt><dd>{{ object.getDurationStr|default:"—" }}</dd>
   <dt>Creator</dt><dd>{{ object.getCreatorName }}</dd>
   <dt>Owner</dt><dd>{{ object.getOwnerName }}</dd>
   <dt>Approver</dt><dd>{{ object.getApproverName }}</dd>
