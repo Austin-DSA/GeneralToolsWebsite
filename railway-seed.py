@@ -1793,4 +1793,28 @@ report.append(f"chapter resource credentials: {credentialCount} seeded (now {Res
 report.append(f"chapter resource questions: +{questionsCreated} (now {ResourceQuestion.objects.count()})")
 report.append(f"chapter resource dependencies: {dependencyCount} seeded (now {ResourceDependency.objects.count()})")
 
+# --- Verified Member group ------------------------------------------------
+# The chapter-tools registry is gated behind viewChapterTools, held only via
+# the "Verified Member" group (see permissions.py / models.seedVerifiedMemberGroup
+# - never self-service). Every demo persona needs it or the whole Chapter Tools
+# domain silently vanishes from their nav, which would make everything this
+# file just seeded into ChapterResource/ResourceHolder/etc. unreachable in the
+# demo walkthrough.
+#
+# Deliberately placed OUTSIDE every `if not X.exists()` guard above and run
+# unconditionally on every boot: those guards are "only populate once" latches
+# for a fresh DB, but this door was added after this demo box's first boot, so
+# an already-seeded box (every row above already `exists()`) still needs this
+# grant to run and repair itself. group.user_set.add() is idempotent, so
+# re-granting on every deploy costs nothing.
+from tools.models import seedVerifiedMemberGroup
+
+verifiedMemberGroup = seedVerifiedMemberGroup()
+allSeededUsers = set(users.values()) | set(signerPool)
+if admin is not None:
+    allSeededUsers.add(admin)
+verifiedMemberGroup.user_set.add(*allSeededUsers)
+report.append(f"verified member group: {len(allSeededUsers)} users granted "
+              f"(now {verifiedMemberGroup.user_set.count()})")
+
 print("\n".join("  " + line for line in report))
