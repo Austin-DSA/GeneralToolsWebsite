@@ -132,7 +132,7 @@ NAV_TOOLS = [
     NavTool(routeName="manage-groups", title="Manage Groups", permission=permissions.APPROVE_ACCESS_REQUEST,
             icon="users", domainSlug="access",
             description="Create groups and decide what they grant and who belongs to them."),
-    NavTool(routeName="chapter-tools", title="Chapter Tools", permission=None,
+    NavTool(routeName="chapter-tools", title="Chapter Tools", permission=permissions.VIEW_CHAPTER_TOOLS,
             icon="archive", domainSlug="access",
             description="The chapter's systems and services: what each one is and how to get it."),
     NavTool(routeName="chapter-tools-questions", title="Chapter Tools: Open Questions", permission=permissions.VIEW_CHAPTER_TOOL_AUDIT,

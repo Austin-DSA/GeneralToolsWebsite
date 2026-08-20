@@ -24,8 +24,8 @@ from django.utils import timezone as djangoTimezone
 from tools.chapterToolsHelp import GLOSSARY, getEntry
 from tools.forms import ResourceHolderForm
 from tools.models import ChapterResource, ResourceCredential, ResourceHolder
-from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
-from tools.tests.test_chapter_tools import _makeResource, _sectionPayload
+from tools.tests.support import LoginClientMixin, fastHashing
+from tools.tests.test_chapter_tools import _makeResource, _makeVerifiedMember, _sectionPayload
 
 
 class DelegationTierRuleTests(TestCase):
@@ -50,7 +50,7 @@ class DelegationTierRuleTests(TestCase):
         )
 
     def test_red_tier_requestable_raises(self):
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         resource = _makeResource(
             requestable=True, steward=steward,
             delegationTier=ChapterResource.DelegationTier.RED,
@@ -59,7 +59,7 @@ class DelegationTierRuleTests(TestCase):
             resource.clean()
 
     def test_green_and_yellow_requestable_pass(self):
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         for tier in (ChapterResource.DelegationTier.GREEN, ChapterResource.DelegationTier.YELLOW):
             resource = _makeResource(
                 name=f"Example Tool {tier}", requestable=True, steward=steward,
@@ -79,7 +79,7 @@ class DelegationTierRuleTests(TestCase):
 @fastHashing
 class DelegationTierFormRuleTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "fullEditor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -90,7 +90,7 @@ class DelegationTierFormRuleTests(LoginClientMixin, TestCase):
         committee-only section, which owns both fields in this rule (steward
         has to already be set on the resource - the committee-only form does
         not own that field, so it cannot be posted alongside these two)."""
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         resource = _makeResource(name="Example Vault", steward=steward)
         response = self.client.post(
             reverse("chapter-tool-facet-edit",
@@ -113,12 +113,12 @@ class DelegationTierFormRuleTests(LoginClientMixin, TestCase):
         here proves directly. Raising it at this editor would make a legacy
         row permanently unsaveable by the only person in front of it, and the
         message would name a tier they are not allowed to see."""
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         resource = _makeResource(
             name="Example Vault", requestable=True, steward=steward,
             delegationTier=ChapterResource.DelegationTier.RED,
         )
-        openEditor = UserFactory.make("openEditor", perms=("manageChapterTools",))
+        openEditor = _makeVerifiedMember("openEditor", perms=("manageChapterTools",))
         self.loginAs(openEditor)
         response = self.client.post(
             reverse("chapter-tool-facet-edit",
@@ -136,12 +136,12 @@ class DelegationTierFormRuleTests(LoginClientMixin, TestCase):
         """Sibling of the above on a second open facet, so the ownership gate
         is shown to be general - not something that happens to work for
         what-it-costs alone."""
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         resource = _makeResource(
             name="Example Vault", requestable=True, steward=steward,
             delegationTier=ChapterResource.DelegationTier.RED,
         )
-        openEditor = UserFactory.make("openEditor", perms=("manageChapterTools",))
+        openEditor = _makeVerifiedMember("openEditor", perms=("manageChapterTools",))
         self.loginAs(openEditor)
         response = self.client.post(
             reverse("chapter-tool-facet-edit",
@@ -299,7 +299,7 @@ class CredentialAgeTests(TestCase):
 @fastHashing
 class CredentialDateFormTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.loginAs(UserFactory.make(
+        self.loginAs(_makeVerifiedMember(
             "fullEditor", perms=("manageChapterTools", "viewChapterToolAudit"),
         ))
 

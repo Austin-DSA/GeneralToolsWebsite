@@ -28,8 +28,8 @@ from django.utils import timezone as djangoTimezone
 
 from tools import forms
 from tools.models import ChapterResource, ResourceCredential, ResourceHolder
-from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
-from tools.tests.test_chapter_tools import _makeResource, _sectionPayload
+from tools.tests.support import LoginClientMixin, fastHashing
+from tools.tests.test_chapter_tools import _makeResource, _makeVerifiedMember, _sectionPayload
 
 CREDENTIAL_SENTINEL = "ExampleCredentialSentinel"
 
@@ -195,7 +195,7 @@ class CredentialKindSuppressionTests(TestCase):
 @fastHashing
 class CredentialKindSuppressionSaveTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "fullEditor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -252,7 +252,7 @@ class ClearableDateTests(LoginClientMixin, TestCase):
     """
 
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "fullEditor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -321,7 +321,7 @@ class HolderRolePickerTests(LoginClientMixin, TestCase):
     """The role is typed, with examples offered - not chosen from a fixed list."""
 
     def setUp(self):
-        self.editor = UserFactory.make("editor", perms=("manageChapterTools",))
+        self.editor = _makeVerifiedMember("editor", perms=("manageChapterTools",))
         self.loginAs(self.editor)
         self.resource = _makeResource()
 
@@ -388,7 +388,7 @@ class HolderRolePickerTests(LoginClientMixin, TestCase):
         """Both, because they answer different questions. The service's word is
         what an editor can check against the live account; the chapter's reading
         is what compares across tools."""
-        organizer = UserFactory.make("organizer", perms=("viewResourceHolders",))
+        organizer = _makeVerifiedMember("organizer", perms=("viewResourceHolders",))
         ResourceHolder.objects.create(
             resource=self.resource, personName="Example Holder",
             accessLevel="Delegated user", ownsAccount=True, confirmed=True,

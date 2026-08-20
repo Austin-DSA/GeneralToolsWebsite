@@ -130,6 +130,7 @@ def _parseId(rawValue) -> int | None:
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 def chapter_tools_index(request):
     """The directory: open layer for everyone, plus a per-row stale flag for
     viewChapterToolAudit holders (restricted-layer detail, per the plan - the
@@ -209,6 +210,7 @@ def chapter_tools_index(request):
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 def chapter_tool_detail(request, pk):
     """One resource: open section for everyone; the holder roster (names,
     how, confirmed, note, steward) for viewResourceHolders holders (or audit
@@ -286,6 +288,7 @@ def chapter_tool_detail(request, pk):
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 def chapter_tools_privileged(request):
     """Who holds owner or admin rights across the whole register, and - the
     point of the page - which resources have nobody recorded as owner at all.
@@ -378,6 +381,7 @@ def chapter_tools_privileged(request):
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.VIEW_CHAPTER_TOOL_AUDIT)
 def chapter_tools_questions(request):
     """The restricted ResourceQuestion workbench - meeting-friendly add /
@@ -494,6 +498,7 @@ CHILD_SPECS = {
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.MANAGE_CHAPTER_TOOLS)
 def chapter_tool_member_search(request):
     """Typeahead backing for the steward and holder-account pickers.
@@ -561,6 +566,7 @@ def _buildResourceForm(request, resource, rows):
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.MANAGE_CHAPTER_TOOLS)
 def chapter_tool_create(request):
     """Create a resource with its four required fields (CREATE_ROWS), then land
@@ -700,6 +706,7 @@ def _buildFacetCards(resource, *, hasAudit, hasHolders, canManage):
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.MANAGE_CHAPTER_TOOLS)
 def chapter_tool_facet_edit(request, pk, facetSlug):
     """Edit one facet's fields on one resource - the section page behind a hub
@@ -794,6 +801,7 @@ def _backToSection(pk: int, childKind: str) -> str:
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.MANAGE_CHAPTER_TOOLS)
 def chapter_tool_edit(request, pk):
     """The workbench: this resource's CHILD rows only now - holders,
@@ -838,6 +846,7 @@ def chapter_tool_edit(request, pk):
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.MANAGE_CHAPTER_TOOLS)
 def chapter_tool_delete(request, pk):
     """Delete a resource behind a typed-name confirmation, following
@@ -921,6 +930,7 @@ def _formKeys(formClass) -> list:
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.MANAGE_CHAPTER_TOOLS)
 def chapter_tool_child_edit(request, pk, childKind, childId=None):
     """Add or edit one child row (holder, credential, dependency).
@@ -959,6 +969,7 @@ def chapter_tool_child_edit(request, pk, childKind, childId=None):
 
 
 @login_required
+@permission_required(permissions.VIEW_CHAPTER_TOOLS)
 @permission_required(permissions.MANAGE_CHAPTER_TOOLS)
 def chapter_tool_child_delete(request, pk, childKind, childId):
     """Delete one child row. POST only - a GET-deletable URL gets emptied by a

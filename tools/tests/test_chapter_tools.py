@@ -12,6 +12,7 @@ import json
 import tempfile
 from pathlib import Path
 
+from django.contrib.auth.models import Group
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -22,12 +23,23 @@ from django.utils.html import escape
 from django.urls import reverse
 
 from tools.models import (
-    ChapterResource, ResourceCredential, ResourceDependency, ResourceHolder, ResourceQuestion,
-    ToolAuditReadLog,
+    AccessRequests, ChapterResource, ResourceCredential, ResourceDependency, ResourceHolder,
+    ResourceQuestion, ToolAuditReadLog, VERIFIED_MEMBER_GROUP, seedVerifiedMemberGroup,
 )
 from tools import forms as chapterForms
+from tools import permissions as chapterPermissions
 from tools.forms import ChapterResourceForm, ResourceDependencyForm
-from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
+from tools.tests.support import LoginClientMixin, UserFactory, fastHashing, permission
+
+
+def _makeVerifiedMember(username, perms=(), **kwargs):
+    """UserFactory.make, plus the chapter-tools door (viewChapterTools).
+
+    Every test below predates that gate and was written assuming a plain
+    login was enough to reach the registry - this keeps that assumption true
+    for everyone except the tests that specifically exercise the door's
+    ABSENCE, which call UserFactory.make directly instead of this helper."""
+    return UserFactory.make(username, perms=tuple(perms) + ("viewChapterTools",), **kwargs)
 
 
 # The rendered marker for a SIGN_IN edge, in one place because the RUNS_ON leak
@@ -73,7 +85,7 @@ class ChapterResourceCleanTests(TestCase):
             resource.clean()
 
     def test_requestable_with_steward_passes(self):
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         # A tier is needed as well as a steward: requestable is only allowed on
         # Green or Yellow, and _makeResource leaves the model default
         # (Unclassified), which is deliberately not requestable.
@@ -91,11 +103,11 @@ class ChapterResourceCleanTests(TestCase):
 @fastHashing
 class ChapterToolsVisibilityTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.member = UserFactory.make("member")
-        self.auditor = UserFactory.make("auditor", perms=("viewChapterToolAudit",))
+        self.member = _makeVerifiedMember("member")
+        self.auditor = _makeVerifiedMember("auditor", perms=("viewChapterToolAudit",))
         # Holds ONLY the new tier-1 permission - not audit - so it exercises
         # the "or" side of _hasHolders independently of _hasAudit.
-        self.organizer = UserFactory.make("organizer", perms=("viewResourceHolders",))
+        self.organizer = _makeVerifiedMember("organizer", perms=("viewResourceHolders",))
         self.resource = _makeResource(
             delegationTier=ChapterResource.DelegationTier.RED,
             revocationNote="Rotate the shared vault login.",
@@ -256,11 +268,89 @@ class ChapterToolsVisibilityTests(LoginClientMixin, TestCase):
 
 
 @fastHashing
+class ChapterToolsDoorTests(LoginClientMixin, TestCase):
+    """viewChapterTools: "no door, no registry, regardless of other
+    permissions." Stacked on every chapter-tools view in addition to (not
+    instead of) the tier-specific permission it already required - see
+    chapterToolsViews' @permission_required(VIEW_CHAPTER_TOOLS) on each view."""
+
+    def setUp(self):
+        self.resource = _makeResource()
+
+    def test_outsider_without_the_door_is_denied_on_index(self):
+        # Deliberately the bare factory, not _makeVerifiedMember - this is the
+        # one case that must NOT hold the door.
+        self.loginAs(UserFactory.make("outsider"))
+        resp = self.client.get(reverse("chapter-tools"))
+        # permission_required (no raise_exception) redirects rather than
+        # 403s - same convention as every other gate in this module.
+        self.assertEqual(resp.status_code, 302)
+
+    def test_outsider_without_the_door_is_denied_on_detail(self):
+        self.loginAs(UserFactory.make("outsider"))
+        resp = self.client.get(self.resource.getUrl())
+        self.assertEqual(resp.status_code, 302)
+
+    def test_verified_member_with_the_door_sees_the_index(self):
+        self.loginAs(_makeVerifiedMember("insider"))
+        resp = self.client.get(reverse("chapter-tools"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, self.resource.name)
+
+    def test_manager_without_the_door_is_denied_on_a_manage_view(self):
+        """The door applies to everyone, including a holder of
+        manageChapterTools - a tier-specific permission never substitutes for
+        it."""
+        self.loginAs(UserFactory.make("managerNoDoor", perms=("manageChapterTools",)))
+        resp = self.client.get(reverse("chapter-tool-new"))
+        self.assertEqual(resp.status_code, 302)
+
+
+@fastHashing
+class VerifiedMemberSeedTests(TestCase):
+    """models.seedVerifiedMemberGroup(): the runtime-idempotent seed for the
+    'Verified Member' group, following the EVENT_LEAD_ROLE_GROUP pattern."""
+
+    def test_seed_creates_the_group_holding_view_chapter_tools(self):
+        group = seedVerifiedMemberGroup()
+        self.assertEqual(group.name, VERIFIED_MEMBER_GROUP)
+        self.assertTrue(group.permissions.filter(codename="viewChapterTools").exists())
+
+    def test_seed_is_idempotent_on_a_second_call(self):
+        seedVerifiedMemberGroup()
+        seedVerifiedMemberGroup()
+        groups = Group.objects.filter(name=VERIFIED_MEMBER_GROUP)
+        self.assertEqual(groups.count(), 1)
+        self.assertTrue(groups.get().permissions.filter(codename="viewChapterTools").exists())
+
+
+@fastHashing
+class ChapterToolsSelfServiceExclusionTests(TestCase):
+    """viewChapterTools and its 'Verified Member' group are admin-granted
+    only - neither is reachable through the self-service AccessRequests
+    flow. See permissions.getRequestablePermissions' exclusion and
+    AccessRequests.clean()'s NON_REQUESTABLE_GROUPS guard."""
+
+    def test_view_chapter_tools_is_absent_from_requestable_permissions(self):
+        requestable = chapterPermissions.getRequestablePermissions()
+        self.assertFalse(requestable.filter(codename="viewChapterTools").exists())
+
+    def test_verified_member_group_cannot_be_requested(self):
+        group = seedVerifiedMemberGroup()
+        requester = UserFactory.make("wouldbe-verified")
+        accessRequest = AccessRequests(
+            requester=requester, group=group, justification="let me in",
+        )
+        with self.assertRaises(ValidationError):
+            accessRequest.full_clean()
+
+
+@fastHashing
 class ChapterToolsReadLogTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.member = UserFactory.make("member")
-        self.auditor = UserFactory.make("auditor", perms=("viewChapterToolAudit",))
-        self.organizer = UserFactory.make("organizer", perms=("viewResourceHolders",))
+        self.member = _makeVerifiedMember("member")
+        self.auditor = _makeVerifiedMember("auditor", perms=("viewChapterToolAudit",))
+        self.organizer = _makeVerifiedMember("organizer", perms=("viewResourceHolders",))
         self.superuser = UserFactory.superuser("root")
         self.resource = _makeResource()
 
@@ -325,7 +415,7 @@ class ChapterToolsReadLogTests(LoginClientMixin, TestCase):
 @fastHashing
 class ChapterToolsQuestionsWorkflowTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.auditor = UserFactory.make("auditor", perms=("viewChapterToolAudit",))
+        self.auditor = _makeVerifiedMember("auditor", perms=("viewChapterToolAudit",))
         self.resource = _makeResource()
 
     def test_add_assign_and_resolve_a_question(self):
@@ -393,9 +483,9 @@ class ResourceDependencyTests(LoginClientMixin, TestCase):
     """
 
     def setUp(self):
-        self.member = UserFactory.make("member")
-        self.auditor = UserFactory.make("auditor", perms=("viewChapterToolAudit",))
-        self.organizer = UserFactory.make("organizer", perms=("viewResourceHolders",))
+        self.member = _makeVerifiedMember("member")
+        self.auditor = _makeVerifiedMember("auditor", perms=("viewChapterToolAudit",))
+        self.organizer = _makeVerifiedMember("organizer", perms=("viewResourceHolders",))
         self.wiki = _makeResource(name="Example Wiki")
         self.identityProvider = _makeResource(
             name="Example SSO", category=ChapterResource.Category.COMMUNICATION,
@@ -726,7 +816,7 @@ class ResourceLinkTests(LoginClientMixin, TestCase):
     dead characters the reader has to retype."""
 
     def setUp(self):
-        self.member = UserFactory.make("member")
+        self.member = _makeVerifiedMember("member")
 
     def test_site_host_is_the_bare_hostname(self):
         resource = _makeResource(siteUrl="https://example-wiki.invalid/home?x=1")
@@ -1044,8 +1134,8 @@ class ChapterToolsCrudGateTests(LoginClientMixin, TestCase):
 
     def setUp(self):
         self.resource = _makeResource()
-        self.member = UserFactory.make("member")
-        self.editor = UserFactory.make("editor", perms=("manageChapterTools",))
+        self.member = _makeVerifiedMember("member")
+        self.editor = _makeVerifiedMember("editor", perms=("manageChapterTools",))
 
     def test_a_plain_member_cannot_reach_any_write_page(self):
         self.loginAs(self.member)
@@ -1106,7 +1196,7 @@ class ChapterToolsCrudRestrictedLayerTests(LoginClientMixin, TestCase):
     layer. This is the class that matters."""
 
     def setUp(self):
-        self.steward = UserFactory.make("steward")
+        self.steward = _makeVerifiedMember("steward")
         self.resource = _makeResource(
             delegationTier=ChapterResource.DelegationTier.RED,
             revocationNote="Rotate the shared vault login.",
@@ -1122,8 +1212,8 @@ class ChapterToolsCrudRestrictedLayerTests(LoginClientMixin, TestCase):
             resource=self.resource, label=CRED_SENTINEL,
             kind=ResourceCredential.Kind.VAULT_SHARED_LOGIN,
         )
-        self.editor = UserFactory.make("editor", perms=("manageChapterTools",))
-        self.auditEditor = UserFactory.make(
+        self.editor = _makeVerifiedMember("editor", perms=("manageChapterTools",))
+        self.auditEditor = _makeVerifiedMember(
             "auditEditor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.editUrl = reverse("chapter-tool-edit", kwargs={"pk": self.resource.pk})
@@ -1236,7 +1326,7 @@ class ChapterToolsCrudRestrictedLayerTests(LoginClientMixin, TestCase):
 
 class ChapterToolsCrudWriteTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "editor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -1305,7 +1395,7 @@ class ChapterToolsCrudWriteTests(LoginClientMixin, TestCase):
         self.assertFalse(resource.requestable)
 
     def test_requestable_with_a_steward_and_a_green_tier_saves(self):
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         resource = _makeResource(name="Example Vault", steward=steward)
         response = self.client.post(
             reverse("chapter-tool-facet-edit",
@@ -1323,9 +1413,9 @@ class ChapterToolsCrudWriteTests(LoginClientMixin, TestCase):
         """The rule from the other direction: `requestable` is not on this
         section's form, so they cannot turn it on - but they can clear the
         steward, which breaks the same invariant from the other side."""
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         resource = _makeResource(name="Example Vault", requestable=True, steward=steward)
-        openEditor = UserFactory.make("openEditor", perms=("manageChapterTools",))
+        openEditor = _makeVerifiedMember("openEditor", perms=("manageChapterTools",))
         self.loginAs(openEditor)
         response = self.client.post(
             reverse("chapter-tool-facet-edit",
@@ -1468,7 +1558,7 @@ class ChapterToolsCrudWriteTests(LoginClientMixin, TestCase):
 
 class ChapterToolsDeleteTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "editor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -1524,7 +1614,7 @@ class ChapterToolsDeleteTests(LoginClientMixin, TestCase):
         self.assertIsNone(self.question.resource_id)
 
     def test_a_non_audit_editor_is_not_told_the_credential_count(self):
-        openEditor = UserFactory.make("openEditor", perms=("manageChapterTools",))
+        openEditor = _makeVerifiedMember("openEditor", perms=("manageChapterTools",))
         self.loginAs(openEditor)
         self.assertNotContains(self.client.get(self.url), "Credential rows")
 
@@ -1541,7 +1631,7 @@ class ChapterToolsTemplateCommentTests(LoginClientMixin, TestCase):
              "_chapter-tools.css", "manageChapterTools", "RESTRICTED_KEYS")
 
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "editor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -1586,7 +1676,7 @@ class ChapterToolsTemplateCommentTests(LoginClientMixin, TestCase):
         )
 
     def test_the_questions_workbench_renders_no_comment_text(self):
-        auditor = UserFactory.make("auditor", perms=("viewChapterToolAudit",))
+        auditor = _makeVerifiedMember("auditor", perms=("viewChapterToolAudit",))
         self.loginAs(auditor)
         self._assertClean(self.client.get(reverse("chapter-tools-questions")), "Add a question")
 
@@ -1612,7 +1702,7 @@ class ChapterToolsReadabilityTests(LoginClientMixin, TestCase):
     prose column scrolls sideways instead of wrapping."""
 
     def setUp(self):
-        self.auditor = UserFactory.make(
+        self.auditor = _makeVerifiedMember(
             "auditor", perms=("viewChapterToolAudit", "manageChapterTools"),
         )
         self.loginAs(self.auditor)
@@ -1663,7 +1753,7 @@ class ChapterToolsWorkbenchTabTests(LoginClientMixin, TestCase):
     here, not the markup."""
 
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "editor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -1715,7 +1805,7 @@ class ChapterToolsWorkbenchTabTests(LoginClientMixin, TestCase):
                 self.assertContains(response, 'href="?tab=holders" aria-current="page"')
 
     def test_the_credentials_tab_is_absent_for_an_editor_without_the_audit_permission(self):
-        plainEditor = UserFactory.make("plain", perms=("manageChapterTools",))
+        plainEditor = _makeVerifiedMember("plain", perms=("manageChapterTools",))
         self.loginAs(plainEditor)
         response = self.client.get(self.editUrl)
         self.assertNotContains(response, "?tab=credentials")
@@ -1753,7 +1843,7 @@ class ChapterToolsWorkbenchTabTests(LoginClientMixin, TestCase):
         """Unlike credentials. Deleting needs manageChapterTools, which is what
         this whole page needs, so hiding the tab from an editor who may delete
         would only hide the button from the person allowed to press it."""
-        plainEditor = UserFactory.make("plain", perms=("manageChapterTools",))
+        plainEditor = _makeVerifiedMember("plain", perms=("manageChapterTools",))
         self.loginAs(plainEditor)
         self.assertContains(self.client.get(self.editUrl), "?tab=delete")
         self.assertContains(
@@ -1836,7 +1926,7 @@ class ChapterFacetTests(LoginClientMixin, TestCase):
     render is asserted to contain every field its facet names."""
 
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "editor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
         self.loginAs(self.editor)
@@ -1898,7 +1988,7 @@ class ChapterFacetTests(LoginClientMixin, TestCase):
         empty" test - there is no single page with an empty heading to avoid
         any more, because the restricted facet is its own URL and that URL
         does not exist for this editor at all."""
-        openEditor = UserFactory.make("openEditor", perms=("manageChapterTools",))
+        openEditor = _makeVerifiedMember("openEditor", perms=("manageChapterTools",))
         self.loginAs(openEditor)
         self.assertEqual(self.client.get(self._sectionUrl("committee-only")).status_code, 404)
         # The open facets all survive - the guard removes only the one
@@ -2027,10 +2117,10 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
     chapterToolsViews._buildFacetCards."""
 
     def setUp(self):
-        self.manager = UserFactory.make(
+        self.manager = _makeVerifiedMember(
             "manager", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
-        self.member = UserFactory.make("member")
+        self.member = _makeVerifiedMember("member")
 
     def _sectionUrl(self, resource, facetSlug):
         return reverse("chapter-tool-facet-edit",
@@ -2057,7 +2147,7 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
         self.assertNotIn("Confirm the cost", content)
 
     def test_a_fully_filled_resource_is_confirmed_with_an_edit_button(self):
-        steward = UserFactory.make("steward")
+        steward = _makeVerifiedMember("steward")
         resource = _makeResource(name="Example Filled", steward=steward)
         self.loginAs(self.manager)
         content = self.client.get(resource.getUrl()).content.decode()
@@ -2069,7 +2159,7 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
 
     def test_the_committee_card_shows_privileged_and_is_absent_for_a_non_audit_manager(self):
         resource = _makeResource(name="Example Committee Card")
-        openManager = UserFactory.make("openManager", perms=("manageChapterTools",))
+        openManager = _makeVerifiedMember("openManager", perms=("manageChapterTools",))
         self.loginAs(openManager)
         self.assertNotContains(self.client.get(resource.getUrl()), "Committee only")
 
@@ -2092,15 +2182,15 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
         answering 200 underneath them - a hub that can no longer even link to
         a page it still serves."""
         resource = _makeResource(name="Example Steward Gate")
-        plainMember = UserFactory.make("plainMember")
+        plainMember = _makeVerifiedMember("plainMember")
         self.loginAs(plainMember)
         self.assertNotContains(self.client.get(resource.getUrl()), "Who&#x27;s answerable")
 
-        managerOnly = UserFactory.make("managerOnly", perms=("manageChapterTools",))
+        managerOnly = _makeVerifiedMember("managerOnly", perms=("manageChapterTools",))
         self.loginAs(managerOnly)
         self.assertContains(self.client.get(resource.getUrl()), "Who&#x27;s answerable")
 
-        holderManager = UserFactory.make(
+        holderManager = _makeVerifiedMember(
             "holderManager", perms=("manageChapterTools", "viewResourceHolders"),
         )
         self.loginAs(holderManager)
@@ -2111,7 +2201,7 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
         Fresh (unconfirmed) gets the Confirm button; a resource with a
         recorded steward gets Edit - both link to the same section page this
         editor's manageChapterTools already lets them POST to."""
-        managerOnly = UserFactory.make("managerOnly", perms=("manageChapterTools",))
+        managerOnly = _makeVerifiedMember("managerOnly", perms=("manageChapterTools",))
         self.loginAs(managerOnly)
 
         fresh = _makeResource(name="Example Fresh Manager Only")
@@ -2157,7 +2247,7 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
         self.loginAs(self.manager)  # has viewChapterToolAudit
         self.assertContains(self.client.get(resource.getUrl()), notice)
 
-        openManager = UserFactory.make("openManager", perms=("manageChapterTools",))
+        openManager = _makeVerifiedMember("openManager", perms=("manageChapterTools",))
         self.loginAs(openManager)
         self.assertNotContains(self.client.get(resource.getUrl()), notice)
 
@@ -2220,8 +2310,8 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
         they ride along with - that is what the "any facet, any body" style
         of this test is actually checking, not just "the default payload
         happens not to touch anything."""
-        steward = UserFactory.make("steward")
-        otherSteward = UserFactory.make("otherSteward")
+        steward = _makeVerifiedMember("steward")
+        otherSteward = _makeVerifiedMember("otherSteward")
         resource = _makeResource(
             name="Example Isolation", steward=steward,
             delegationTier=ChapterResource.DelegationTier.GREEN,
@@ -2284,7 +2374,7 @@ class ChapterFacetHubTests(LoginClientMixin, TestCase):
 
     def test_the_word_facet_never_reaches_a_page(self):
         resource = _makeResource(
-            name="Example No Jargon", steward=UserFactory.make("steward"),
+            name="Example No Jargon", steward=_makeVerifiedMember("steward"),
         )
         self.loginAs(self.manager)
         urls = [

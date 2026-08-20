@@ -50,6 +50,42 @@ EVENT_LEAD_PERMISSIONS = (
 )
 
 
+# The chapter-tools door (permissions.VIEW_CHAPTER_TOOLS): "no door, no
+# registry, regardless of other permissions." Unlike EVENT_LEAD_ROLE_GROUP,
+# membership here is never derived from another model - an admin grants it
+# directly (Manage Access / Manage Groups), so there is no grantTo-style call
+# site to tuck a lazy get_or_create into. seedVerifiedMemberGroup() exists so
+# the group and its permission are guaranteed to exist wherever/whenever
+# something chooses to call it (a management command, a future boot hook, a
+# test) rather than requiring an admin to hand-create the group AND remember
+# to check the (obscure) viewChapterTools box on its permissions list.
+VERIFIED_MEMBER_GROUP = "Verified Member"
+
+# Groups that must never be self-service-requestable via AccessRequests.group,
+# enforced in AccessRequests.clean() below - regardless of whether a future UI
+# ever adds a group-target picker to the self-service page (SelfServiceAccessForm
+# currently drops the groups field entirely, so nothing self-service-requests
+# ANY group today; this is the belt-and-suspenders guard for if that changes).
+# Verified Member specifically must stay admin-granted-only - it IS the door.
+NON_REQUESTABLE_GROUPS = (VERIFIED_MEMBER_GROUP,)
+
+
+def seedVerifiedMemberGroup() -> Group:
+    """Idempotently create the 'Verified Member' role group and ensure it
+    holds viewChapterTools. Safe to call repeatedly - get_or_create never
+    duplicates the group, and Permission.add() is a no-op for a permission
+    the group already holds. Filtering by codename (rather than asserting
+    the permission exists) means a call before `migrate` has created the
+    permission row simply seeds the empty group and adds nothing - a later
+    call after migration completes the grant, instead of raising."""
+    group, _ = Group.objects.get_or_create(name=VERIFIED_MEMBER_GROUP)
+    group.permissions.add(*Permission.objects.filter(
+        codename=permissions.VIEW_CHAPTER_TOOLS.split(".")[1],
+        content_type__app_label="tools",
+    ))
+    return group
+
+
 class User(AbstractUser):
     def getUserNameString(self) -> str:
         return f"{self.first_name} {self.last_name} - {self.email}"
@@ -473,6 +509,11 @@ class AccessRequests(models.Model):
         if sum(1 for t in targets if t) != 1:
             raise ValidationError(
                 "An access request must target exactly one thing: a group, a permission, or an event owner."
+            )
+        if self.group_id is not None and self.group.name in NON_REQUESTABLE_GROUPS:
+            raise ValidationError(
+                f"'{self.group.name}' cannot be requested through access requests - "
+                "it is granted directly by an admin."
             )
 
     def getStatusAsString(self) -> str:

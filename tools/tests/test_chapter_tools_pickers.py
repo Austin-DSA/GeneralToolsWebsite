@@ -21,8 +21,8 @@ from django.urls import reverse
 from tools import forms
 from tools.chapterToolsHelp import getEntry
 from tools.models import ChapterResource, ResourceHolder
-from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
-from tools.tests.test_chapter_tools import _makeResource, _sectionPayload
+from tools.tests.support import LoginClientMixin, fastHashing
+from tools.tests.test_chapter_tools import _makeResource, _makeVerifiedMember, _sectionPayload
 
 
 def _positionOf(response, needle):
@@ -125,10 +125,10 @@ class DefinitionsSitWithTheirFieldTests(LoginClientMixin, TestCase):
     @fastHashing
     def setUp(self):
         self.resource = _makeResource(name="Example Wiki")
-        self.auditEditor = UserFactory.make(
+        self.auditEditor = _makeVerifiedMember(
             "fullEditor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
-        self.openEditor = UserFactory.make("openEditor", perms=("manageChapterTools",))
+        self.openEditor = _makeVerifiedMember("openEditor", perms=("manageChapterTools",))
 
     def _sectionUrl(self, facetSlug):
         return reverse("chapter-tool-facet-edit",
@@ -198,10 +198,10 @@ class MemberSearchEndpointTests(LoginClientMixin, TestCase):
     @fastHashing
     def setUp(self):
         self.url = reverse("chapter-tool-member-search")
-        self.editor = UserFactory.make("fullEditor", perms=("manageChapterTools",))
-        UserFactory.make("rmartinez", email="rosa@example.org",
+        self.editor = _makeVerifiedMember("fullEditor", perms=("manageChapterTools",))
+        _makeVerifiedMember("rmartinez", email="rosa@example.org",
                          first_name="Rosa", last_name="Martinez")
-        UserFactory.make("dchen", email="dchen@example.org",
+        _makeVerifiedMember("dchen", email="dchen@example.org",
                          first_name="Dana", last_name="Chen")
 
     def _search(self, query):
@@ -210,7 +210,7 @@ class MemberSearchEndpointTests(LoginClientMixin, TestCase):
     def test_a_plain_member_cannot_search(self):
         """It is a member-directory search, so it is gated on the same permission
         as the forms that use it - not merely on being logged in."""
-        self.loginAs(UserFactory.make("member"))
+        self.loginAs(_makeVerifiedMember("member"))
         response = self.client.get(self.url, {"q": "ro"})
         self.assertNotEqual(response.status_code, 200)
 
@@ -238,7 +238,7 @@ class MemberSearchEndpointTests(LoginClientMixin, TestCase):
 
     def test_an_inactive_member_is_not_offered(self):
         self.loginAs(self.editor)
-        gone = UserFactory.make("former", first_name="Former", last_name="Member")
+        gone = _makeVerifiedMember("former", first_name="Former", last_name="Member")
         gone.is_active = False
         gone.save()
         self.assertEqual(self._search("Former"), [])
@@ -248,17 +248,17 @@ class MemberSearchEndpointTests(LoginClientMixin, TestCase):
         again, just delivered as JSON."""
         self.loginAs(self.editor)
         for index in range(15):
-            UserFactory.make(f"padding{index}", first_name="Padding", last_name=f"P{index}")
+            _makeVerifiedMember(f"padding{index}", first_name="Padding", last_name=f"P{index}")
         self.assertEqual(len(self._search("Padding")), 10)
 
 
 class StewardPickerTests(LoginClientMixin, TestCase):
     @fastHashing
     def setUp(self):
-        self.steward = UserFactory.make("jvega", email="jvega@example.org",
+        self.steward = _makeVerifiedMember("jvega", email="jvega@example.org",
                                         first_name="Jo", last_name="Vega")
         self.resource = _makeResource(name="Example Wiki")
-        self.loginAs(UserFactory.make(
+        self.loginAs(_makeVerifiedMember(
             "fullEditor", perms=("manageChapterTools", "viewChapterToolAudit"),
         ))
 
@@ -377,12 +377,12 @@ class DetailPageDefinitionsTests(LoginClientMixin, TestCase):
 
     @fastHashing
     def setUp(self):
-        self.steward = UserFactory.make("jvega", first_name="Jo", last_name="Vega")
+        self.steward = _makeVerifiedMember("jvega", first_name="Jo", last_name="Vega")
         self.resource = _makeResource(
             name="Example Wiki", steward=self.steward,
             delegationTier=ChapterResource.DelegationTier.YELLOW,
         )
-        self.loginAs(UserFactory.make(
+        self.loginAs(_makeVerifiedMember(
             "auditor", perms=("viewChapterToolAudit", "viewResourceHolders"),
         ))
 
