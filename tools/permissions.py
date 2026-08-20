@@ -36,6 +36,14 @@ APPROVE_ACCESS_REQUEST = _publicPermissionName(_APPROVE_ACCESS_REQUEST)
 _ADMINISTER_RESOLUTIONS = "administerResolutions"
 ADMINISTER_RESOLUTIONS = _publicPermissionName(_ADMINISTER_RESOLUTIONS)
 
+# The door: gates the whole chapter-tools registry (index, detail, and every
+# other chapter-tools view) on top of whatever tier-specific permission a view
+# also requires. Held via the "Verified Member" group (models.VERIFIED_MEMBER_GROUP,
+# models.seedVerifiedMemberGroup()), granted by an admin - never self-service,
+# see getRequestablePermissions' exclusion below.
+_VIEW_CHAPTER_TOOLS = "viewChapterTools"
+VIEW_CHAPTER_TOOLS = _publicPermissionName(_VIEW_CHAPTER_TOOLS)
+
 _VIEW_CHAPTER_TOOL_AUDIT = "viewChapterToolAudit"
 VIEW_CHAPTER_TOOL_AUDIT = _publicPermissionName(_VIEW_CHAPTER_TOOL_AUDIT)
 
@@ -61,8 +69,8 @@ PERMISSION_CATEGORIES = (
     ("Events", (_PUBLISH_EVENT, _VIEW_PUBLISHED_EVENTS, _REQUEST_DELEGATED_EVENT,
                 _APPROVE_DELEGATED_EVENT, _VIEW_DELEGATED_EVENTS, _MANAGE_EVENT_OWNERS)),
     ("Link Trees", (_MANAGE_LINK_TREE, _VIEW_LINK_METRICS)),
-    ("Access", (_APPROVE_ACCESS_REQUEST, _VIEW_CHAPTER_TOOL_AUDIT, _VIEW_RESOURCE_HOLDERS,
-                _MANAGE_CHAPTER_TOOLS)),
+    ("Access", (_APPROVE_ACCESS_REQUEST, _VIEW_CHAPTER_TOOLS, _VIEW_CHAPTER_TOOL_AUDIT,
+                _VIEW_RESOURCE_HOLDERS, _MANAGE_CHAPTER_TOOLS)),
     ("Resolutions", (_ADMINISTER_RESOLUTIONS,)),
 )
 
@@ -89,6 +97,10 @@ def getRequestablePermissions():
     Scoped to the custom permissions registered on PermissionRights below -
     users request things like manageLinkTree, never Django's internal model
     CRUD permissions (add_user, delete_linktree, ...).
+
+    viewChapterTools is deliberately excluded - it's the chapter-tools door,
+    granted only via the "Verified Member" group (models.VERIFIED_MEMBER_GROUP)
+    by an admin, never self-requested directly.
     """
     # Imported here: this module is imported by models.py at startup, before
     # the app registry is ready for auth model imports.
@@ -97,7 +109,7 @@ def getRequestablePermissions():
     return Permission.objects.filter(
         content_type__app_label="tools",
         content_type__model="permissionrights",
-    ).order_by("name")
+    ).exclude(codename=_VIEW_CHAPTER_TOOLS).order_by("name")
 
 class PermissionRights(models.Model):
     class Meta:
@@ -106,6 +118,7 @@ class PermissionRights(models.Model):
         default_permissions = ()
 
         permissions = (
+            (_VIEW_CHAPTER_TOOLS, 'Allowed to view the chapter tools registry'),
             (_PUBLISH_EVENT, 'Allowed to publish events'),
             (_REQUEST_DELEGATED_EVENT, 'Allowed to request delegated events'),
             (_APPROVE_DELEGATED_EVENT, 'Allowed to approve delegated events'),

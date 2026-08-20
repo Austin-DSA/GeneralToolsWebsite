@@ -14,8 +14,8 @@ from django.urls import reverse
 
 from tools.models import ChapterResource, ResourceHolder
 from tools.templatetags.asset_tags import _versionCache, versionedStatic
-from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
-from tools.tests.test_chapter_tools import _makeResource
+from tools.tests.support import LoginClientMixin, fastHashing
+from tools.tests.test_chapter_tools import _makeResource, _makeVerifiedMember
 
 HOLDER_SENTINEL = "Example Holder"
 
@@ -46,11 +46,11 @@ class PrivilegedAccessGateTests(LoginClientMixin, TestCase):
         self.url = reverse("chapter-tools-privileged")
 
     def test_a_plain_member_gets_a_404(self):
-        self.loginAs(UserFactory.make("member"))
+        self.loginAs(_makeVerifiedMember("member"))
         self.assertEqual(self.client.get(self.url).status_code, 404)
 
     def test_the_holder_tier_can_read_it(self):
-        self.loginAs(UserFactory.make("organizer", perms=("viewResourceHolders",)))
+        self.loginAs(_makeVerifiedMember("organizer", perms=("viewResourceHolders",)))
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 200)
         # Paired with the 404 above using the same literal, so a markup change
@@ -61,7 +61,7 @@ class PrivilegedAccessGateTests(LoginClientMixin, TestCase):
     def test_the_audit_tier_can_read_it_without_the_holder_permission(self):
         """_hasHolders is `audit or holders`: the audit ring is already trusted
         with strictly more than the roster, so a second grant buys nothing."""
-        self.loginAs(UserFactory.make("committee", perms=("viewChapterToolAudit",)))
+        self.loginAs(_makeVerifiedMember("committee", perms=("viewChapterToolAudit",)))
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, HOLDER_SENTINEL)
@@ -72,15 +72,15 @@ class PrivilegedAccessGateTests(LoginClientMixin, TestCase):
         from tools.navigation import NAV_TOOLS
 
         tile = next(tool for tool in NAV_TOOLS if tool.routeName == "chapter-tools-privileged")
-        self.assertTrue(tile.isVisibleTo(UserFactory.make("a", perms=("viewResourceHolders",))))
-        self.assertTrue(tile.isVisibleTo(UserFactory.make("b", perms=("viewChapterToolAudit",))))
-        self.assertFalse(tile.isVisibleTo(UserFactory.make("c")))
+        self.assertTrue(tile.isVisibleTo(_makeVerifiedMember("a", perms=("viewResourceHolders",))))
+        self.assertTrue(tile.isVisibleTo(_makeVerifiedMember("b", perms=("viewChapterToolAudit",))))
+        self.assertFalse(tile.isVisibleTo(_makeVerifiedMember("c")))
 
 
 @fastHashing
 class PrivilegedAccessFindingTests(LoginClientMixin, TestCase):
     def setUp(self):
-        self.loginAs(UserFactory.make("committee", perms=("viewChapterToolAudit",)))
+        self.loginAs(_makeVerifiedMember("committee", perms=("viewChapterToolAudit",)))
         self.url = reverse("chapter-tools-privileged")
 
     def _findingFor(self, resource):
@@ -171,7 +171,7 @@ class PrivilegedAccessFindingTests(LoginClientMixin, TestCase):
         into surveillance of organizers."""
         from tools.models import ToolAuditReadLog
 
-        self.loginAs(UserFactory.make("organizer", perms=("viewResourceHolders",)))
+        self.loginAs(_makeVerifiedMember("organizer", perms=("viewResourceHolders",)))
         self.client.get(self.url)
         self.assertFalse(ToolAuditReadLog.objects.filter(target="privileged-access").exists())
 
@@ -193,7 +193,7 @@ class PrivilegedCardLayoutTests(LoginClientMixin, TestCase):
     """
 
     def setUp(self):
-        self.loginAs(UserFactory.make("committee", perms=("viewChapterToolAudit",)))
+        self.loginAs(_makeVerifiedMember("committee", perms=("viewChapterToolAudit",)))
         self.url = reverse("chapter-tools-privileged")
 
     def _rowFor(self, resource):
@@ -304,7 +304,7 @@ class HolderRosterLayoutTests(LoginClientMixin, TestCase):
     strip, which is for short facts laid out several to a line."""
 
     def setUp(self):
-        self.loginAs(UserFactory.make("committee", perms=("viewChapterToolAudit",)))
+        self.loginAs(_makeVerifiedMember("committee", perms=("viewChapterToolAudit",)))
         self.resource = _makeResource(name="Example Roster Layout Tool")
         _holder(self.resource, HOLDER_SENTINEL, role="Delegated user", canGrant=True)
 
@@ -354,7 +354,7 @@ class StylesheetCacheBustingTests(TestCase):
 
     def test_the_rendered_page_links_the_versioned_stylesheet(self):
         """The tag is only useful if base.html actually uses it."""
-        user = UserFactory.make("member")
+        user = _makeVerifiedMember("member")
         self.client.force_login(user)
         response = self.client.get(reverse("chapter-tools"))
         self.assertContains(response, "css/output.css?v=")

@@ -152,7 +152,7 @@ NAV_TOOLS = [
     NavTool(routeName="resolution-status", title="On Deck", permission=permissions.ADMINISTER_RESOLUTIONS,
             icon="inbox", domainSlug="resolutions", breadcrumbLabel="On Deck",
             description="The Secretary's view: everything in flight, with sign-on counts, deadlines, and the actions that drive each to a vote."),
-    NavTool(routeName="chapter-tools", title="Chapter Tools", permission=None,
+    NavTool(routeName="chapter-tools", title="Chapter Tools", permission=permissions.VIEW_CHAPTER_TOOLS,
             icon="archive", domainSlug="access",
             description="The chapter's systems and services: what each one is and how to get it."),
     NavTool(routeName="chapter-tools-questions", title="Chapter Tools: Open Questions", permission=permissions.VIEW_CHAPTER_TOOL_AUDIT,
