@@ -2420,8 +2420,8 @@ class ChapterToolsDirectoryPagingTests(LoginClientMixin, TestCase):
     row happened to fall and left it undefined on the next one."""
 
     def setUp(self):
-        self.member = UserFactory.make("paging.member")
-        self.holderViewer = UserFactory.make("paging.holders", perms=("viewResourceHolders",))
+        self.member = _makeVerifiedMember("paging.member")
+        self.holderViewer = _makeVerifiedMember("paging.holders", perms=("viewResourceHolders",))
         self.url = reverse("chapter-tools")
 
     def _makeResources(self, count):
@@ -2544,10 +2544,10 @@ class ChapterToolsWorkbenchConnectionCountTests(LoginClientMixin, TestCase):
     running on it displayed "(0)" directly above a list of two."""
 
     def setUp(self):
-        self.editor = UserFactory.make(
+        self.editor = _makeVerifiedMember(
             "count.editor", perms=("manageChapterTools", "viewChapterToolAudit"),
         )
-        self.openEditor = UserFactory.make("count.open.editor", perms=("manageChapterTools",))
+        self.openEditor = _makeVerifiedMember("count.open.editor", perms=("manageChapterTools",))
         self.host = _makeResource(name="Example Count Host")
         self.riderOne = _makeResource(name="Example Count Rider One")
         self.riderTwo = _makeResource(name="Example Count Rider Two")
