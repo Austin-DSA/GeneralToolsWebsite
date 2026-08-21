@@ -1088,6 +1088,7 @@ _FIELD_DEFAULTS = {
     _K.REQUESTABLE: "",
     _K.LAST_REVIEWED: "",
     _K.REVIEWED_BY: "",
+    _K.STANDARD_GRANT: "",
     _K.DELEGATION_TIER: str(ChapterResource.DelegationTier.UNCLASSIFIED),
     _K.REVOCATION_NOTE: "",
     _K.CONTINUITY_NOTE: "",
@@ -1408,6 +1409,27 @@ class ChapterToolsCrudWriteTests(LoginClientMixin, TestCase):
         self.assertEqual(response.status_code, 302)
         resource.refresh_from_db()
         self.assertTrue(resource.requestable)
+
+    def test_the_committee_only_section_saves_the_standard_grant(self):
+        """standardGrant is a plain CharField on the same restricted facet as
+        delegationTier/requestable - this is the round-trip proof that a
+        facet-edit POST actually persists it, the same shape as the
+        requestable-with-steward save above."""
+        resource = _makeResource(name="Example Vault")
+        response = self.client.post(
+            reverse("chapter-tool-facet-edit",
+                    kwargs={"pk": resource.pk, "facetSlug": "committee-only"}),
+            _sectionPayload(
+                "committee-only",
+                standardGrant="Wiki member account: read and write docs, no admin.",
+            ),
+        )
+        self.assertEqual(response.status_code, 302)
+        resource.refresh_from_db()
+        self.assertEqual(
+            resource.standardGrant,
+            "Wiki member account: read and write docs, no admin.",
+        )
 
     def test_a_non_audit_editor_cannot_strip_the_steward_off_a_requestable_resource(self):
         """The rule from the other direction: `requestable` is not on this

@@ -604,10 +604,12 @@ HUB_CHROME_KEYS = (
     forms.ChapterResourceForm.Keys.ACCESS_REQUEST_URL,
 )
 
-# Excluded from the generic dt/dd fact list, for two different reasons:
-# - DELEGATION_TIER gets bespoke markup inside its own card instead - the
-#   delegation-tier callout (with its ladder disclosure) is kept intact rather
-#   than flattened into a row, per
+# Excluded from the generic dt/dd fact list, for three different reasons:
+# - STANDARD_GRANT, DELEGATION_TIER and REQUESTABLE get bespoke markup inside
+#   their own card instead - one merged statement (the tier callout, with its
+#   ladder disclosure) rather than three flattened rows, because a tier with
+#   no named grant ("Yellow" of *what*?) and a requestable flag with no
+#   visible link to that tier used to read as three unrelated facts. See
 #   test_the_tier_ladder_opens_from_inside_the_tier_callout.
 # - STEWARD_NAME is folded into the STEWARD fact instead of getting its own
 #   row: getStewardDisplayName() already prefers the Echo account and falls
@@ -616,7 +618,9 @@ HUB_CHROME_KEYS = (
 #   second row showing the identical value under a second label would read
 #   as a duplicate, not a second fact.
 _BESPOKE_CARD_KEYS = (
+    forms.ChapterResourceForm.Keys.STANDARD_GRANT,
     forms.ChapterResourceForm.Keys.DELEGATION_TIER,
+    forms.ChapterResourceForm.Keys.REQUESTABLE,
     forms.ChapterResourceForm.Keys.STEWARD_NAME,
 )
 

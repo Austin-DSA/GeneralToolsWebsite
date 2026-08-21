@@ -420,3 +420,53 @@ class DetailPageDefinitionsTests(LoginClientMixin, TestCase):
         nextLabel = _positionOf(response, "Reviewed by")
         self.assertLess(label, definition)
         self.assertLess(definition, nextLabel)
+
+    def test_the_standard_grant_leads_the_merged_tier_statement_when_set(self):
+        """standardGrant names the antecedent the tier and requestable both
+        depend on, so it must render FIRST, ahead of the tier sentence, inside
+        the same callout - see the chapter-tools-facet-hub merge that named
+        the grant."""
+        self.resource.standardGrant = "Wiki member account: read and write docs, no admin."
+        self.resource.save()
+        response = self.client.get(self.resource.getUrl())
+        grantLabel = _positionOf(response, "Standard grant:")
+        grantValue = _positionOf(response, "Wiki member account: read and write docs, no admin.")
+        tier = _positionOf(response, "Delegation tier:")
+        self.assertLess(grantLabel, grantValue)
+        self.assertLess(grantValue, tier)
+
+    def test_blank_standard_grant_omits_the_grant_sentence(self):
+        """self.resource has no standardGrant (the default, blank case) - the
+        callout must degrade gracefully to just the tier/requestable
+        statement, not print an empty "Standard grant:" lead-in."""
+        response = self.client.get(self.resource.getUrl())
+        self.assertNotContains(response, "Standard grant:")
+        # The rest of the merged statement still renders.
+        self.assertContains(response, "Delegation tier:")
+
+    def test_requestable_sentence_is_merged_after_the_tier_with_its_own_explain(self):
+        self.resource.requestable = True
+        self.resource.delegationTier = ChapterResource.DelegationTier.GREEN
+        self.resource.save()
+        response = self.client.get(self.resource.getUrl())
+        tier = _positionOf(response, "Delegation tier:")
+        sentence = _positionOf(response, "Members can request this grant in Echo.")
+        explainLabel = _positionOf(response, "What decides this")
+        self.assertLess(tier, sentence)
+        self.assertLess(sentence, explainLabel)
+
+    def test_not_requestable_sentence_is_merged_into_the_same_callout(self):
+        # self.resource defaults to requestable=False (Yellow tier from setUp,
+        # which is not itself requestable-eligible without the flag anyway).
+        response = self.client.get(self.resource.getUrl())
+        self.assertContains(
+            response,
+            "Members cannot request this in Echo; access goes through the steward.",
+        )
+
+    def test_the_requestable_row_no_longer_renders_as_its_own_dt_dd_fact(self):
+        """The whole point of the merge - requestable used to be a separate
+        row in the detail-grid dl. That row must be gone now that the same
+        fact is folded into the tier callout above."""
+        response = self.client.get(self.resource.getUrl())
+        self.assertNotContains(response, "<dt>Members can request this in Echo</dt>")

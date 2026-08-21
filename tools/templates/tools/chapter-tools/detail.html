@@ -88,11 +88,14 @@
       </div>
 
       {% if card.facet.slug == "committee-only" %}
-      {% comment %} The tier callout, not a plain dt/dd row - a colour name explains nothing, and its ladder disclosure has its own test that it opens from inside this same block. {% endcomment %}
+      {% comment %} The tier callout, not a plain dt/dd row - a colour name explains nothing, and its ladder disclosure has its own test that it opens from inside this same block. Also carries the standard-grant name and the requestable statement: the tier is the tier OF the grant and requestable means requesting THAT grant, so all three are one statement here rather than three rows that looked unrelated. {% endcomment %}
       <div class="alert alert-info mb-4 pt-2">
+        {% if resource.standardGrant %}<b>Standard grant:</b> {{ resource.standardGrant }}.{% endif %}
         <b>Delegation tier: {{ resource.get_delegationTier_display }}.</b>
         {{ resource.getDelegationTierExplanation }}
         {% explain "delegation-tier" label="What the other tiers mean" %}
+        {% if resource.requestable %}Members can request this grant in Echo.{% else %}Members cannot request this in Echo; access goes through the steward.{% endif %}
+        {% explain "requestable" label="What decides this" %}
       </div>
       {% endif %}
 
@@ -102,7 +105,6 @@
         <dt>{{ fact.label }}</dt>
         <dd>
           {% if fact.key == "steward" %}<span class="explain-row">{{ fact.value }}{% explain "steward" %}</span>
-          {% elif fact.key == "requestable" %}<span class="explain-row">{{ fact.value }}{% explain "requestable" label="What decides this" %}</span>
           {% elif fact.key == "lastReviewed" %}<span class="explain-row">{{ fact.value }}{% if resource.isStale %} <span class="badge badge-unresolved">Stale</span>{% endif %}{% explain "review" %}</span>
           {% else %}{{ fact.value }}{% endif %}
         </dd>
@@ -207,10 +209,11 @@
   {% if hasAudit %}
   {% comment %}
   No "Committee detail" heading here any more - the Committee-only card up top
-  (in facetCards) already carries the delegation-tier callout and the rest of
-  this facet's facts (Last reviewed, Reviewed by, Requestable, Revocation
-  note, Continuity note). This block is now only the parts that are NOT a
-  facet: the RUNS_ON edges, credentials, and open questions.
+  (in facetCards) already carries the merged standard-grant/delegation-tier/
+  requestable callout and the rest of this facet's facts (Last reviewed,
+  Reviewed by, Revocation note, Continuity note). This block is now only the
+  parts that are NOT a facet: the RUNS_ON edges, credentials, and open
+  questions.
   {% endcomment %}
   <h2 class="section-title">What this runs on</h2>
   {% if runsOnDependencies %}

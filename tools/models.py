@@ -1224,6 +1224,19 @@ class ChapterResource(models.Model):
     )
 
     # --- restricted layer (viewChapterToolAudit) ---
+    # Names the antecedent the tier and the requestable flag otherwise dangle
+    # without: "Yellow" of *what*, and requestable to request *what*. One line
+    # in the steward's own words, not a taxonomy - what a member actually walks
+    # away with. Example: "Wiki member account: read and write docs, no admin."
+    standardGrant = models.CharField(
+        max_length=200, blank=True, default="",
+        help_text=(
+            "One line naming what a member actually gets when access is handed "
+            "out, e.g. 'Wiki member account: read and write docs, no admin.' "
+            "The delegation tier below is the tier of THIS grant, and the "
+            "requestable checkbox means members can request THIS."
+        ),
+    )
     delegationTier = models.IntegerField(choices=DELEGATION_TIER_CHOICES, default=DelegationTier.UNCLASSIFIED)
     revocationNote = models.TextField(
         blank=True,

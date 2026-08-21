@@ -1101,6 +1101,7 @@ class ChapterResourceForm(forms.Form):
         REQUESTABLE = "requestable"
         LAST_REVIEWED = "lastReviewed"
         REVIEWED_BY = "reviewedBy"
+        STANDARD_GRANT = "standardGrant"
         DELEGATION_TIER = "delegationTier"
         REVOCATION_NOTE = "revocationNote"
         CONTINUITY_NOTE = "continuityNote"
@@ -1109,6 +1110,7 @@ class ChapterResourceForm(forms.Form):
     # own name because it documents "the restricted set" independent of the
     # dataclass tuple, and a test holds the two to each other.
     RESTRICTED_KEYS = (
+        Keys.STANDARD_GRANT,
         Keys.REQUESTABLE,
         Keys.LAST_REVIEWED,
         Keys.REVIEWED_BY,
@@ -1247,6 +1249,18 @@ class ChapterResourceForm(forms.Form):
         required=False,
         max_length=200,
         help_text="Who did that check, so the claim has a name attached to it.",
+        widget=forms.TextInput(attrs={"class": "form-field w-full"}),
+    )
+    standardGrant = forms.CharField(
+        label="What a standard grant gives you",
+        required=False,
+        max_length=200,
+        help_text=(
+            "One line naming what a member actually walks away with, e.g. 'Wiki "
+            "member account: read and write docs, no admin.' The tier below is "
+            "how freely THIS grant may be handed out, and requestable means "
+            "asking for THIS grant - name it here first."
+        ),
         widget=forms.TextInput(attrs={"class": "form-field w-full"}),
     )
     delegationTier = forms.TypedChoiceField(
@@ -1509,10 +1523,16 @@ FACETS = (
     Facet(
         slug="committee-only",
         legend="Committee only",
-        # Tier sits directly above `requestable` because it is one of that
-        # checkbox's three preconditions - on the old flat form the rule and
-        # the tick box were four rows apart.
+        # Grant, tier, requestable - in that order, because each row answers a
+        # question the row above it raised. Standard grant names the thing
+        # ("a wiki account", not "it"); delegation tier is how freely THAT
+        # grant may be handed out; requestable is whether members can ask for
+        # THAT grant themselves. Tier used to sit alone above requestable
+        # because it is one of that checkbox's three preconditions - on the
+        # old flat form the rule and the tick box were four rows apart. The
+        # grant now sits above both, since the tier is the tier OF it.
         rows=(
+            (ChapterResourceForm.Keys.STANDARD_GRANT,),
             (ChapterResourceForm.Keys.DELEGATION_TIER,),
             (ChapterResourceForm.Keys.REQUESTABLE,),
             (ChapterResourceForm.Keys.LAST_REVIEWED, ChapterResourceForm.Keys.REVIEWED_BY),
