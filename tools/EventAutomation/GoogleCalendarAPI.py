@@ -197,6 +197,27 @@ class GoogleCalendarAPI:
                 .execute()
             )
             return Event.fromApiDict(response).link
+    
+   # https://googleapis.github.io/google-api-python-client/docs/dyn/calendar_v3.events.html#update
+   # Updating an event will replace the entire object but keep the id
+    def updateEvent(self, id: str, event: Event) -> str:
+        logger.info(
+            "GoogleCalendarAPI: Moving Event id %s to %s",
+            id,
+            str(event.start),
+        )
+        with googleapiclient.discovery.build(
+            Constants.CALENDAR_SEVRVICE,
+            Constants.CALENDAR_SERVICE_VERSION,
+            credentials=self.delegatedCreds,
+        ) as service:
+            body = event.toApiDict()
+            response = (
+                service.events()
+                .update(calendarId=self.config.calendarId, eventId=id, body=body)
+                .execute()
+            )
+            return Event.fromApiDict(response).link
 
     # def getCalendars(self):
     #     with googleapiclient.discovery.build(Constants.CALENDAR_SEVRVICE, Constants.CALENDAR_SERVICE_VERSION, credentials=self.delegatedCreds) as service:
