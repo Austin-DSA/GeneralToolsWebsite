@@ -1,4 +1,11 @@
+"""
+Defines the various custom permissions a user can have.
+"""
+from typing import Callable
+from functools import partial
+
 from django.db import models
+from rest_framework.permissions import BasePermission
 
 def _publicPermissionName(perm: str) -> str:
     return "tools."+perm
@@ -25,6 +32,8 @@ VIEW_LINK_METRICS = _publicPermissionName(_VIEW_LINK_METRICS)
 _APPROVE_ACCESS_REQUEST = "approveAccessRequest"
 APPROVE_ACCESS_REQUEST = _publicPermissionName(_APPROVE_ACCESS_REQUEST)
 
+_RUN_MERCH = "runMerch"
+RUN_MERCH = _publicPermissionName(_RUN_MERCH)
 
 # Display taxonomy for the access pages - mirrors the home-menu categories.
 # A permission missing from every tuple lands in "Other", so new permissions
@@ -34,6 +43,7 @@ PERMISSION_CATEGORIES = (
                 _APPROVE_DELEGATED_EVENT, _VIEW_DELEGATED_EVENTS, _MANAGE_EVENT_OWNERS)),
     ("Link Trees", (_MANAGE_LINK_TREE, _VIEW_LINK_METRICS)),
     ("Access", (_APPROVE_ACCESS_REQUEST,)),
+    ("Merch", (_RUN_MERCH))
 )
 
 
@@ -85,4 +95,18 @@ class PermissionRights(models.Model):
             (_MANAGE_LINK_TREE, 'Allowed to manage link trees, items, and QR codes'),
             (_VIEW_LINK_METRICS, 'Allowed to view link tree click/scan metrics'),
             (_APPROVE_ACCESS_REQUEST, 'Allowed to approve or deny any access request'),
+            (_RUN_MERCH, "Allowed to run merch table")
         )
+
+
+# Ensure a user has all the permissions passed in
+class RestAPIUserHasPermission(BasePermission):
+    @staticmethod
+    def createWithPerms(perms: list[str]) -> Callable[[None],"RestAPIUserHasPermission"]:
+        return partial(RestAPIUserHasPermission, perms)
+
+    def __init__(self, perms):
+        self.perms = perms
+    
+    def has_permission(self, request, view):
+        return request.user.has_perms(self.perms)

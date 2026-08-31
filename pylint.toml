@@ -1,0 +1,12 @@
+[tool.pylint.MAIN]
+load-plugins = "pylint_django"
+
+[tool.pylint.messages_control]
+disable= [
+    "line-too-long",
+    "invalid-name",
+    "broad-exception-caught",
+    "missing-class-docstring",
+    "missing-function-docstring",
+    "trailing-whitespace"
+]

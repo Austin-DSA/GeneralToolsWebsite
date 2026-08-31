@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/4.2/ref/settings/
 import sys
 from pathlib import Path
 import environ
+from datetime import timedelta
 
 
 # To add future settings you will want to update the dev-env.env file for debug builds and then update deployment script to include new ENV variables for production
@@ -38,7 +39,9 @@ env = environ.Env(
     # Only used for dev/prod, would need to do more work generally to support non-gmail accounts since we are already tied to gCal
     EMAIL_BACKEND=(str,"django.core.mail.backends.smtp.EmailBackend"),
     EMAIL_HOST=(str,"smtp.gmail.com"),
-    EMAIL_PORT=(int,587)
+    EMAIL_PORT=(int,587),
+    SQUARE_SALT=(str,""),
+    FULL_DOMAIN=(str,"tools.austindsa.org")
 )
 
 # SECURITY WARNING: keep the secret key used in production secret!
@@ -99,6 +102,8 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "rest_framework",
+    "rest_framework_simplejwt",
     "huey.contrib.djhuey",
     "tools"
 ]
@@ -174,6 +179,7 @@ TIME_ZONE = "UTC"
 
 USE_I18N = True
 
+# TODO: We should investigate turning this off. We have had plenty of timezone issues and this will cause timezones in the model to have UTC time
 USE_TZ = True
 
 
@@ -205,9 +211,33 @@ LOGGING = {
     },
 }
 
+# REST Configuration
+REST_FRAMEWORK = {
+    # Use JWT for REST APIs
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+    )
+}
+
+SIMPLE_JWT = {
+    # Could make this lower but don't want to require too much refreshing
+    "ACCESS_TOKEN_LIFETIME": timedelta(hours=24),
+    # This will basically determine when the user needs to put their password back in
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    "ROTATE_REFRESH_TOKENS": False,
+    "BLACKLIST_AFTER_ROTATION": False,
+    "UPDATE_LAST_LOGIN": False,
+}
+
+# Square Integaration
+SQUARE_SALT = env("SQUARE_SALT")
+
+FULL_DOMAIN = env("FULL_DOMAIN")
+
 # Email
 # Technically not great to do this cause of circular import but should be fine
 # Doing this instead of duplicating secrets in the ENV and the Secrets.json
+# TODO: Should probably fix this circular import
 import tools.SecretManager.SecretManager
 EMAIL_BACKEND = env("EMAIL_BACKEND")
 EMAIL_HOST = env("EMAIL_HOST")
@@ -220,4 +250,4 @@ EMAIL_HOST_PASSWORD = tools.SecretManager.SecretManager.getWebsiteEmailAccountPa
 DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
 EMAIL_USE_TLS = True
 # EMAIL_USE_SSL = True
-EMAIL_FAIL_SILENTLY = False 
+EMAIL_FAIL_SILENTLY = False

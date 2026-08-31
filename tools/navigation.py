@@ -74,6 +74,8 @@ NAV_DOMAINS = [
               description="The chapter's link pages, QR codes, and click analytics."),
     NavDomain(slug="access", title="Access", icon="key",
               description="Your groups and permissions, access requests, and member management."),
+    NavDomain(slug="merch", title="Merchandise", icon="register",
+              description="Manage merchandise and square integration.")
 ]
 
 # Order within a domain is the order of its landing-page tiles.
@@ -120,6 +122,10 @@ NAV_TOOLS = [
     NavTool(routeName="manage-groups", title="Manage Groups", permission=permissions.APPROVE_ACCESS_REQUEST,
             icon="users", domainSlug="access",
             description="Create groups and decide what they grant and who belongs to them."),
+    # Merch
+    NavTool(routeName="merch-page", title="Manage Merchandise", permission=permissions.RUN_MERCH,
+            icon="register", domainSlug="merch",
+            description="Manage merchandise and square integration")
 ]
 
 # Which domain owns each gated route, by URL name - this is what lights up the
@@ -175,6 +181,11 @@ ROUTE_NAME_TO_DOMAIN_SLUG = {
     "manage-group": "access",
     "manage-group-member-search": "access",  # fragment endpoint - active-state only, no breadcrumbs
     "manage-group-delete": "access",
+    # Merch
+    "merch-page": "merch",
+    "merch-start-square-token": "merch",
+    "merch-square-token-callback": "merch",
+    "merch-get-square": "merch"
 }
 
 

@@ -1,12 +1,17 @@
+"""
+Url routing configuration for echo
+"""
 import re
+from django.urls import path, re_path
 
-from django.urls import path, re_path, include
-from django.contrib import admin
+from tools.merch import merchViews
+from tools.merch import merchAPIs
 from . import views
 from . import accessViews
 from . import eventViews
 from . import linkTreeViews
 from . import ownerViews
+
 from .navigation import NAV_DOMAINS
 
 urlpatterns = [
@@ -62,6 +67,12 @@ urlpatterns = [
     path("manage-qr-codes", linkTreeViews.manage_qr_code_list, name="manage-qr-code-list"),
     path("manage-qr-codes/new", linkTreeViews.manage_qr_code_edit, name="manage-qr-code-new"),
     path("manage-qr-codes/<slug:code>", linkTreeViews.manage_qr_code_edit, name="manage-qr-code-edit"),
+
+    # Merch URLS
+    path("merch/", merchViews.merchPage, name="merch-page"),
+    path("merch/startSquareToken", merchViews.initiateSquareTokenAquisition, name="merch-start-square-token"),
+    path("mech/squareTokenCallback", merchViews.squareOAuthRedirectEndpoint, name="merch-square-token-callback"),
+    path("merch/getSquare", merchAPIs.GetSquareToken.as_view(), name="merch-get-square"),
 
     # --- Domain landing pages (/events, /link-trees, /access) ---
     # The slug set is bounded by NAV_DOMAINS: adding a NavDomain in
