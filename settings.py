@@ -220,10 +220,10 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    # Could make this lower but don't want to require too much refreshing
-    "ACCESS_TOKEN_LIFETIME": timedelta(hours=24),
-    # This will basically determine when the user needs to put their password back in
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    # The app user will need to open the app at least once a week to not put password in
+    "ACCESS_TOKEN_LIFETIME": timedelta(days=7),
+    # Every month will need to login
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=30),
     "ROTATE_REFRESH_TOKENS": False,
     "BLACKLIST_AFTER_ROTATION": False,
     "UPDATE_LAST_LOGIN": False,
