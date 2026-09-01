@@ -67,6 +67,7 @@ class NavDomain:
 
 # Order here is the order of home-page cards and masthead links. A domain only
 # renders if the user can see at least one of its tools.
+# TODO: Find public domain non-ai generated cash icon cvg for merch page
 NAV_DOMAINS = [
     NavDomain(slug="events", title="Events", icon="calendar",
               description="Publish chapter events to Zoom, Action Network, and Google Calendar, directly or through delegated review."),
@@ -74,7 +75,7 @@ NAV_DOMAINS = [
               description="The chapter's link pages, QR codes, and click analytics."),
     NavDomain(slug="access", title="Access", icon="key",
               description="Your groups and permissions, access requests, and member management."),
-    NavDomain(slug="merch", title="Merchandise", icon="register",
+    NavDomain(slug="merch", title="Merchandise", icon="",
               description="Manage merchandise and square integration.")
 ]
 
@@ -124,7 +125,7 @@ NAV_TOOLS = [
             description="Create groups and decide what they grant and who belongs to them."),
     # Merch
     NavTool(routeName="merch-page", title="Manage Merchandise", permission=permissions.RUN_MERCH,
-            icon="register", domainSlug="merch",
+            icon="", domainSlug="merch",
             description="Manage merchandise and square integration")
 ]
 
