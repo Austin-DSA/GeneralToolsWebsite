@@ -1,3 +1,6 @@
+"""
+Gets secrets from a set secret JSON.
+"""
 import os
 import json
 import logging
@@ -21,6 +24,10 @@ class Keys:
     # and hidden, so the app still boots without these configured.
     OUTLINE_BASE_URL = "OutlineBaseUrl"
     OUTLINE_READ_API_TOKEN = "OutlineReadApiToken"
+    # Square Integration
+    # All are Optional, if not present square APIs will return 404
+    SQUARE_CLIENT_ID = "SquareClientId"
+    SQUARE_CLIENT_SECRET = "SquareClientSecret"
 
 # Keys that are not required at import. The accessors below return None when an
 # optional key is missing; callers must handle the unconfigured case.
@@ -97,3 +104,10 @@ def OutlineReadApiToken():
     # Optional — None when not configured (see OPTIONAL_KEYS).
     return secretObject.get(Keys.OUTLINE_READ_API_TOKEN)
 
+def SquareClientId():
+    # Optional — None when not configured (see OPTIONAL_KEYS).
+    return secretObject.get(Keys.SQUARE_CLIENT_ID)
+
+def SquareClientSecret():
+    # Optional — None when not configured (see OPTIONAL_KEYS).
+    return secretObject.get(Keys.SQUARE_CLIENT_SECRET)

@@ -47,6 +47,8 @@ services:
       ALLOWED_HOSTS : ${ALLOWED_HOSTS}
       CSRF_TRUSTED_ORIGINS : ${CSRF_TRUSTED_ORIGINS}
       LINK_TRACKING_SALT : ${LINK_TRACKING_SALT}
+      FULL_DOMAIN: ${FULL_DOMAIN}
+      SQUARE_SALT: ${SQUARE_SALT}
       # Web process enqueues onto the shared queue file; the worker service consumes it
       HUEY_IMMEDIATE: 'False'
       HUEY_DB_PATH: /data/huey.sqlite3
