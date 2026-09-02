@@ -67,6 +67,7 @@ def getOutlineReadConfig() -> OutlineConfig | None:
 def getSquareConfig() -> SquareConfig | None:
     clientId = SquareClientId()
     clientSecret = SquareClientSecret()
-    if clientId is None or clientSecret is None:
+    # Use not since "" and None are both considered False
+    if not clientId or not clientSecret:
         return None
     return SquareConfig(clientId=clientId, clientSecret=clientSecret)
