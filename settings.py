@@ -220,12 +220,10 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    # The app user will need to open the app at least once a week to not put password in
-    "ACCESS_TOKEN_LIFETIME": timedelta(days=7),
-    # Every month will need to login
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=30),
-    "ROTATE_REFRESH_TOKENS": False,
-    "BLACKLIST_AFTER_ROTATION": False,
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=60),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=14),
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": False,
 }
 
