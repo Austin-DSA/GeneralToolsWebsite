@@ -17,7 +17,7 @@ Including another URLconf
 
 from django.contrib import admin
 from django.urls import include, path
-
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from tools import authViews
 
 urlpatterns = [
@@ -28,5 +28,8 @@ urlpatterns = [
     path("accounts/register/", authViews.register, name="register"),
     # Login/logout/password-change/password-reset views from Django itself;
     # their templates live in tools/templates/registration/.
-    path("accounts/", include("django.contrib.auth.urls"))
+    path("accounts/", include("django.contrib.auth.urls")),
+    # JWT Urls
+    path("api/token", TokenObtainPairView.as_view(), name="token_obtain_pair"),
+    path("api/token/refresh", TokenRefreshView.as_view(), name="token_refresh")
 ]

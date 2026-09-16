@@ -1,9 +1,15 @@
+"""
+Interface for the SecretManager. Will either call into dev or file secrets for implementation based on debug setting.
+"""
+from tools.merch.squareConfig import SquareConfig
+import settings
+
 from ..EventAutomation.ZoomAPI import ZoomConfig
 from ..EventAutomation.ActionNetworkAutomation import ANAutomatorConfig
 from ..EventAutomation.GoogleCalendarAPI import GoogleCalendarConfig
 from ..WikiAutomation.OutlineAPI import OutlineConfig
 
-import settings
+
 
 if settings.DEBUG:
     from .devSecrets import *
@@ -57,3 +63,11 @@ def getOutlineReadConfig() -> OutlineConfig | None:
     if not baseUrl or not apiToken:
         return None
     return OutlineConfig(baseUrl=baseUrl, apiToken=apiToken)
+
+def getSquareConfig() -> SquareConfig | None:
+    clientId = SquareClientId()
+    clientSecret = SquareClientSecret()
+    # Use not since "" and None are both considered False
+    if not clientId or not clientSecret:
+        return None
+    return SquareConfig(clientId=clientId, clientSecret=clientSecret)

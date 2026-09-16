@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% load navigation_tags %}
+{% block breadcrumbs %}{% url 'new-event' as parentToolUrl %}{% breadcrumbs parentLabel="Create an Event" parentUrl=parentToolUrl currentLabel="Published" %}{% endblock breadcrumbs %}
+{% block page_content %}
+<div class="page-card">
+  <h1 class="page-title">Square Token Management</h1>
+  <div>
+  {% if validTokenExists %}
+  Current Square Token is Valid:
+  {% else %}
+  No valid square Token:
+  {% endif %}
+  <a href="{% url 'merch-start-square-token' %}"> Get new token </a>
+</div>
+</div>
+{% endblock page_content %}

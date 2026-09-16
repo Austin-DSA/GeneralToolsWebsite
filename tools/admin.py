@@ -67,7 +67,7 @@ admin.site.register(Group, GroupAdmin)
 admin.site.register(EventOwners)
 admin.site.register(PostedEvents)
 admin.site.register(DelegatedEvents)
-
+admin.site.register(SqaureOAuthToken)
 
 @admin.register(PublishJob)
 class PublishJobAdmin(admin.ModelAdmin):

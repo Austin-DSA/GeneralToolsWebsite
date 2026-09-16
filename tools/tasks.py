@@ -22,6 +22,9 @@ from huey.contrib.djhuey import db_periodic_task, db_task
 
 import settings
 
+# Import is needed to load the huey task
+import tools.merch.squareOAuth # pylint: disable=unused-import
+
 from .EmailApi import EmailApi
 from .EventAutomation import EventAutomationDriver
 from .SecretManager import SecretManager
@@ -138,7 +141,6 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
     job.postedEvent = e
 
     # Send email
-    # TODO: SMTP email is broken
     try:
         messageText = f""" Your event {eventInfo.title} was published successfully. Here are the links.
         Zoom Link ({result.zoomAccount}): {result.zoomLink}
