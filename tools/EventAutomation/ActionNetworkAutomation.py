@@ -1,6 +1,6 @@
+import os
 import selenium
 import selenium.webdriver
-import selenium.webdriver.common
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions
@@ -9,11 +9,12 @@ import datetime
 import typing
 import abc
 import logging
-import tzlocal
-import pytz
 import settings
 import selenium.webdriver.support
 import selenium.webdriver.support.select
+
+from django.conf import settings
+from django.utils import timezone
 
 from ..timezones import DateTimeWithAcceptedTimeZone, TZ_TO_AN_TZ
 
@@ -810,5 +811,11 @@ class ANAutomator:
                 "ANAutomator: Done creating event, returning info %s", str(eventConfirmInfo)
             )
             return eventConfirmInfo
+        except selenium.common.exceptions.TimeoutException:
+            os.mkdir(settings.DEBUG_SCREENSHOTS_DIRECTORY)
+            filename = f"{timezone.now().isoformat()}.png"
+            filepath = str(settings.DEBUG_SCREENSHOTS_DIRECTORY / filename)
+            driver.save_screenshot(filename=filepath)
+            raise
         finally:
             driver.quit()
