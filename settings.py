@@ -41,7 +41,8 @@ env = environ.Env(
     EMAIL_HOST=(str,"smtp.gmail.com"),
     EMAIL_PORT=(int,587),
     SQUARE_SALT=(str,""),
-    FULL_DOMAIN=(str,"tools.austindsa.org")
+    FULL_DOMAIN=(str,"tools.austindsa.org"),
+    DEBUG_SCREENSHOTS_DIRECTORY=(Path, BASE_DIR / "screenshots"),
 )
 
 # SECURITY WARNING: keep the secret key used in production secret!
@@ -249,3 +250,5 @@ DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
 EMAIL_USE_TLS = True
 # EMAIL_USE_SSL = True
 EMAIL_FAIL_SILENTLY = False
+
+DEBUG_SCREENSHOTS_DIRECTORY = env("DEBUG_SCREENSHOTS_DIRECTORY")
