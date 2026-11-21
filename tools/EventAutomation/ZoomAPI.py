@@ -1,11 +1,14 @@
-import requests
+"""
+Module abstracting the Zoom HTTPS API
+"""
+
 import typing
 import dataclasses
 import time
 import datetime
 import logging
-import base64
 import pytz
+import requests
 import requests.auth
 
 from ..timezones import DateTimeWithAcceptedTimeZone, TZ_TO_ZOOM_TZ
@@ -14,8 +17,11 @@ logger = logging.getLogger(__name__)
 
 # MARK: Constants
 
+class ZoomAPIException(Exception):
+    pass
 
 class Constants:
+    TIMEOUT = 60
     NEXT_PAGE_TOKEN_KEY = "next_page_token"
     AUTH_HEADER_KEY = "Authorization"
 
@@ -53,9 +59,11 @@ class Constants:
             RESPONSE_MEETING_CAPACITY = "meeting_capacity"
 
     class Meetings:
+        @staticmethod
         def MEETING_ENDPOINT(userId: str) -> str:
             return f"https://api.zoom.us/v2/users/{userId}/meetings"
-        
+
+        @staticmethod
         def MEETING_DELETE_ENDPOINT(meetingId: int) -> str:
             return f"https://api.zoom.us/v2/meetings/{meetingId}"
 
@@ -119,7 +127,7 @@ class ZoomUser:
     email: str
     id: str
     status: str
-    features: Features = None
+    features: Features | None = None
 
 
 @dataclasses.dataclass
@@ -152,23 +160,25 @@ class ZoomAPI:
     # MARK: Utilities
 
     def _headersForRequest(self) -> dict:
-        return {Constants.AUTH_HEADER_KEY: f"Bearer {self._accessToken.token}"}
+        token = self._accessToken.token if self._accessToken is not None else ""
+        return {Constants.AUTH_HEADER_KEY: f"Bearer {token}"}
 
     # MARK: Access Token
 
     # Shouldn't call on these directly instead use _accessTokenRequired as a decorator
     def _refreshAccessToken(self) -> None:
         logger.info("ZoomAPI: Refreshing Access Token")
-        authSecretsBase64 = base64.standard_b64encode(
-            f"{self._clientId}:{self._clientSecret}".encode()
-        )
+        # Found this never being read, commenting out for now as it may be needed later
+        # authSecretsBase64 = base64.standard_b64encode(
+        #     f"{self._clientId}:{self._clientSecret}".encode()
+        # )
         auth = requests.auth.HTTPBasicAuth(self._clientId, self._clientSecret)
         body = {
             Constants.AccessToken.GRANT_TYPE_KEY: Constants.AccessToken.GRANT_TYPE,
             Constants.AccessToken.ACCOUNT_ID_KEY: self._accountId,
         }
         req = requests.post(
-            url=Constants.AccessToken.OAUTH_ENDPOINT, data=body, auth=auth
+            url=Constants.AccessToken.OAUTH_ENDPOINT, data=body, auth=auth, timeout=Constants.TIMEOUT
         )
         req.raise_for_status()
         responseDict = req.json()
@@ -188,7 +198,7 @@ class ZoomAPI:
 
     # If the token exists and is within its lifetime it is valid
     # Count being close to the access time as invalid to reduce chance of expiring happening during a critical section
-    def _isAccessTokenValid(self) -> None:
+    def _isAccessTokenValid(self) -> bool:
         return self._accessToken is not None and datetime.datetime.now() < (
             self._accessToken.expireTime - datetime.timedelta(minutes=2)
         )
@@ -196,9 +206,9 @@ class ZoomAPI:
     @staticmethod
     def _accessTokenRequired(func):
         def inner(self, *args, **kwargs):
-            if not self._isAccessTokenValid():
+            if not self._isAccessTokenValid(): # pylint: disable=protected-access
                 logger.info("ZoomAPI: Access token invalid")
-                self._refreshAccessToken()
+                self._refreshAccessToken() # pylint: disable=protected-access
             return func(self, *args, **kwargs)
 
         return inner
@@ -233,6 +243,7 @@ class ZoomAPI:
                 req = requests.get(
                     Constants.Users.Features.SETTINGS_ENDPOINT(newUser.id),
                     headers=self._headersForRequest(),
+                    timeout=Constants.TIMEOUT
                 )
                 req.raise_for_status()
                 responseDict = req.json()
@@ -248,7 +259,7 @@ class ZoomAPI:
         logger.info("ZoomAPI: Fetching accounts")
         accounts = []
         req = requests.get(
-            Constants.Users.LIST_USERS_ENDPOINT, headers=self._headersForRequest()
+            Constants.Users.LIST_USERS_ENDPOINT, headers=self._headersForRequest(), timeout=Constants.TIMEOUT
         )
         req.raise_for_status()
         responseDict = req.json()
@@ -268,6 +279,7 @@ class ZoomAPI:
                 Constants.Users.LIST_USERS_ENDPOINT,
                 headers=self._headersForRequest(),
                 params=params,
+                timeout=Constants.TIMEOUT
             )
             req.raise_for_status()
             responseDict = req.json()
@@ -295,7 +307,7 @@ class ZoomAPI:
                 fromDate.zoneName,
                 toDate.zoneName
                 )
-            raise Exception(f"ZoomAPI: Asked to fetch meetings with fromDate with timezone {fromDate.zoneName} and toDate timezone {toDate.zoneName}. Timezones must match.")
+            raise ZoomAPIException(f"ZoomAPI: Asked to fetch meetings with fromDate with timezone {fromDate.zoneName} and toDate timezone {toDate.zoneName}. Timezones must match.")
         def processJsonResponIntoMeetings(responseDict: dict) -> list[ZoomMeeting]:
             if Constants.Meetings.RESPONSE_MEETING_LIST_KEY not in responseDict:
                 logger.error(
@@ -360,6 +372,7 @@ class ZoomAPI:
             Constants.Meetings.MEETING_ENDPOINT(account.id),
             headers=self._headersForRequest(),
             params=params,
+            timeout=Constants.TIMEOUT
         )
         req.raise_for_status()
         responseDict = req.json()
@@ -377,6 +390,7 @@ class ZoomAPI:
                 Constants.Meetings.MEETING_ENDPOINT(account.id),
                 headers=self._headersForRequest(),
                 params=params,
+                timeout=Constants.TIMEOUT
             )
             req.raise_for_status()
             responseDict = req.json()
@@ -391,23 +405,23 @@ class ZoomAPI:
     # 0 - The account this record is for
     # 1 - List of conflicting meetings, if empty then account is available
     def getAccountsAndAvailablilityForTime(
-        self, time: DateTimeWithAcceptedTimeZone, duration: datetime.timedelta
+        self, startTime: DateTimeWithAcceptedTimeZone, duration: datetime.timedelta
     ) -> list[tuple[ZoomUser, list[ZoomMeeting]]]:
         # Can't check for conflicts in the past
         # Return false as if there is a conflict
-        if time.utc() < datetime.datetime.now(pytz.utc):
-            logger.error("ZoomAPI: Passed in time %s that is in the past", str(time))
-            raise Exception(f"ZoomAPI: Passed in time {time} that is in the past")  # ??
+        if startTime.utc() < datetime.datetime.now(pytz.utc):
+            logger.error("ZoomAPI: Passed in time %s that is in the past", str(startTime))
+            raise ZoomAPIException(f"ZoomAPI: Passed in time {startTime} that is in the past")  # ??
 
         # Look for potential conflicts within 3 hours on each side
         logger.info(
             "ZoomAPI: Check availability for meeting starting at %s for duration %s",
-            time,
+            startTime,
             duration,
         )
 
-        fromDate = DateTimeWithAcceptedTimeZone(wallTime=time.wallTime-datetime.timedelta(hours=3),zoneName=time.zoneName)
-        toDate = DateTimeWithAcceptedTimeZone(wallTime=time.wallTime+datetime.timedelta(hours=3)+duration, zoneName=time.zoneName)
+        fromDate = DateTimeWithAcceptedTimeZone(wallTime=startTime.wallTime-datetime.timedelta(hours=3),zoneName=startTime.zoneName)
+        toDate = DateTimeWithAcceptedTimeZone(wallTime=startTime.wallTime+datetime.timedelta(hours=3)+duration, zoneName=startTime.zoneName)
 
         results = []
         for account in self._accounts():
@@ -420,10 +434,10 @@ class ZoomAPI:
             logger.info("ZoomAPI: Checking conflicts for account %s", account.email)
             for potentialConflict in potentialConflicts:
                 # If the potential conflict ends before the meeting starts then there is no conflict
-                if potentialConflict.startTime.utc() + potentialConflict.duration < time.utc():
+                if potentialConflict.startTime.utc() + potentialConflict.duration < startTime.utc():
                     continue
                 # If the potential conflict starts after the meeting ends then there is no conflict
-                if time.utc() + duration < potentialConflict.startTime.utc():
+                if startTime.utc() + duration < potentialConflict.startTime.utc():
                     continue
                 # Otherwise there must be overlap and so we have a conflict
                 logger.info(
@@ -438,9 +452,9 @@ class ZoomAPI:
         return results
 
     @_accessTokenRequired
-    def deleteMeeting(self, id: int) :
+    def deleteMeeting(self, meetingId: int) :
         logger.info("ZoomAPI: Deleteing meeting %d", id)
-        req = requests.delete(Constants.Meetings.MEETING_DELETE_ENDPOINT(id), headers=self._headersForRequest())
+        req = requests.delete(Constants.Meetings.MEETING_DELETE_ENDPOINT(meetingId), headers=self._headersForRequest(), timeout=Constants.TIMEOUT)
         req.raise_for_status()
 
     @_accessTokenRequired
@@ -470,6 +484,7 @@ class ZoomAPI:
                 Constants.Meetings.CREATE_DURATION: duration.seconds // 60,
                 Constants.Meetings.CREATE_TYPE: Constants.Meetings.TYPE_SCHEDULED,
             },
+            timeout=Constants.TIMEOUT
         )
         req.raise_for_status()
         logger.info("ZoomAPI: Created meeting")
