@@ -109,6 +109,9 @@ class DateTimeWithAcceptedTimeZone:
         """The same instant as an aware UTC datetime (fold resolved here)."""
         return self.localized().astimezone(pytz.utc)
 
+    def unixTimestamp(self) -> int:
+        return int(self.utc().timestamp())
+
     def wallIso(self) -> str:
         """The literal wall time as a naive ISO string, for serialization.
 

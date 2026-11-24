@@ -6,6 +6,7 @@ import typing
 import dataclasses
 import traceback
 import abc
+from enum import Enum
 
 from . import ActionNetworkAutomation
 from . import GoogleCalendarAPI
@@ -80,10 +81,26 @@ class STEventPublishResult(EventPublishResult):
 
 #SECTION - Config
 
+class EventTypes(Enum):
+    VIRTUAL = 0
+    IN_PERSON = 1
+    HYBRID = 2
+
+    def toANEventType(self) -> int:
+        if self == EventTypes.VIRTUAL:
+            return ActionNetworkAutomation.ANTypes.VIRTUAL
+        elif self == EventTypes.IN_PERSON:
+            return ActionNetworkAutomation.ANTypes.IN_PERSON
+        elif self == EventTypes.HYBRID:
+            return ActionNetworkAutomation.ANTypes.HYBRID
+        logger.error("EventPublisher: Attempted to convert undefined event type to ANEventType %s", str(self))
+        raise EventPublishException(f"EventPublisher: Attempted to convert undefined event type to ANEventType {self}")
+
+
 @dataclasses.dataclass
 class EventInfo:
     title: str
-    eventType : int
+    eventType : EventTypes
     start: DateTimeWithAcceptedTimeZone
     end: DateTimeWithAcceptedTimeZone
 
@@ -93,11 +110,20 @@ class EventInfo:
     state: str
     zip: str
 
+    def zoomRequired(self) -> bool:
+        return self.eventType == EventTypes.VIRTUAL or self.eventType == EventTypes.HYBRID
+
+@dataclasses.dataclass
+class STEventInfo(EventInfo):
+    pageHTML: str
+    imageURL: str | None
+
+@dataclasses.dataclass
+class ANEventInfo(EventInfo):
     description: str
     instructions: str = ""
     country: str = "US"
-
-    zoomRequired: bool  = True
+    
 
 @dataclasses.dataclass
 class Config:
@@ -189,7 +215,7 @@ def _checkForConflicts(
     # However not that important since the Zoom Conflict taking precendence is fine since it is unresolveable
     conflictCheckResult = _ConflictCheckResult(conflictResult=None,zoomUser=None)
     
-    if eventInfo.zoomRequired:
+    if eventInfo.zoomRequired():
         zoomConflictsCheck = _checkForZoomConflicts(eventInfo=eventInfo, zoomApi=zoomApi)
         # A Zoom conflict is unresolveable
         if zoomConflictsCheck.zoomUser is None:
@@ -231,23 +257,27 @@ class _ANEventHosterPublisher(_EventHostPublisher[ActionNetworkAutomation.EventC
         if not isinstance(config, ANConfig):
             logger.error("EventPublisher: Failed to publish to Action Network because was passed a config object that is not an ANConfig object")
             raise EventPublishException("EventPublisher: Failed to publish to Action Network because was passed a config object that is not an ANConfig object")
+        if not isinstance(eventInfo, ANEventInfo):
+            logger.error("EventPublisher: Failed to publish to Action Network because was passed an event info object that is not an ANEventInfo object")
+            raise EventPublishException("EventPublisher: Failed to publish to Action Network because was passed a event info object that is not an ANEventInfo object")
         anConfig : ANConfig = config
+        anEventInfo: ANEventInfo = eventInfo
         logger.info("EventPublisher: Publishing event to ActionNetwork %s", eventInfo)
         r = ActionNetworkAutomation.ANAutomator.createEvent(
                     eventInfo=ActionNetworkAutomation.EventInfo(
-                        title=eventInfo.title,
-                        startTime=eventInfo.start,
-                        endTime=eventInfo.end,
-                        locationName=eventInfo.locationName,
-                        address=eventInfo.streetAddress,
-                        city=eventInfo.city,
-                        state=eventInfo.state,
-                        zip=eventInfo.zip,
-                        description=eventInfo.description,
-                        country=eventInfo.country,
-                        insturctions=f"Zoom: {zoomLink} \n\n {eventInfo.instructions}" if eventInfo.zoomRequired else eventInfo.instructions,
-                        zoomLink= zoomLink if eventInfo.zoomRequired else None,
-                        anEventType=eventInfo.eventType
+                        title=anEventInfo.title,
+                        startTime=anEventInfo.start,
+                        endTime=anEventInfo.end,
+                        locationName=anEventInfo.locationName,
+                        address=anEventInfo.streetAddress,
+                        city=anEventInfo.city,
+                        state=anEventInfo.state,
+                        zip=anEventInfo.zip,
+                        description=anEventInfo.description,
+                        country=anEventInfo.country,
+                        insturctions=f"Zoom: {zoomLink} \n\n {eventInfo.instructions}" if anEventInfo.zoomRequired() else eventInfo.instructions,
+                        zoomLink= zoomLink if anEventInfo.zoomRequired() else None,
+                        anEventType=anEventInfo.eventType.toANEventType()
                     ),
                     config=anConfig.anConfig,
                 )
@@ -293,7 +323,7 @@ def _publishEvent[T](eventInfo: EventInfo, config: Config, backend: _EventHostPu
         # 3. Google Calendar - The calendar will need the RSVP link
         # Schedule Zoom Meeting
         zoomLink = None
-        if eventInfo.zoomRequired:
+        if eventInfo.zoomRequired():
             if zoomAccount is None:
                 logger.error("EventPublisher: The zoom conflict checking said no conflicts but did not provide a zoomAccount")
                 raise EventPublishException("EventPublisher: The zoom conflict checking said no conflicts but did not provide a zoomAccount")
@@ -337,11 +367,11 @@ def _publishEvent[T](eventInfo: EventInfo, config: Config, backend: _EventHostPu
         return result
 
 
-def publishEventST(eventInfo:EventInfo, config: Config):
+def publishEventST(eventInfo:STEventInfo, config: STConfig):
     pass
 
 # Shouldn't throw an exception
-def publishEventAN(eventInfo: EventInfo, config: ANConfig) -> ANEventPublishResult:
+def publishEventAN(eventInfo: ANEventInfo, config: ANConfig) -> ANEventPublishResult:
     logger.info("EventPublisher: Beginning publishing of event to ActionNetwork: %s", eventInfo)
     r = _publishEvent(eventInfo=eventInfo, config=config, backend=_ANEventHosterPublisher())
     # If this is none then something went wrong like a conflict, so just pass along empty results with original error

@@ -1,5 +1,5 @@
 """
-Module to interact with a 
+Module to interact with the Solidarity TechAPI
 """
 from dataclasses import dataclass
 from enum import Enum
@@ -8,6 +8,8 @@ import logging
 import time
 
 import requests
+
+from ..timezones import DateTimeWithAcceptedTimeZone
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,11 @@ class RequestMethod(Enum):
     DELETE = "DELETE"
     PATCH = "PATCH"
 
+class EventTypes(Enum):
+    VIRTUAL = "virtual"
+    IN_PERSON = "in_person"
+    HYBRID = "hybrid"
+
 class Endpoint:
     """
     The Urls for the various endpoints
@@ -32,21 +39,21 @@ class Endpoint:
     def url(self) -> str:
         return self._url
     
-    @staticmethod
-    def createEventEndpoint() -> Self:
-        pass
+    @classmethod
+    def createEventEndpoint(cls) -> Self:
+        return cls(url=f"https://{Constants.API_ROOT}/events")
 
-    @staticmethod
-    def createEventPageEndpoint(eventId: int) -> Self:
-        pass
+    @classmethod
+    def createEventPageEndpoint(cls, eventId: int) -> Self:
+        return cls(url=f"https://{Constants.API_ROOT}/events/{eventId}/page")
 
-    @staticmethod
-    def eventEndpoint(eventId: int) -> Self:
-        return Endpoint(url=f"https://{Constants.API_ROOT}/events/{eventId}")
+    @classmethod
+    def eventEndpoint(cls, eventId: int) -> Self:
+        return cls(url=f"https://{Constants.API_ROOT}/events/{eventId}")
     
-    @staticmethod
-    def pageEndpoint(pageId: int) -> Self:
-        return Endpoint(url=f"https://{Constants.API_ROOT}/pages/{pageId}")
+    @classmethod
+    def pageEndpoint(cls, pageId: int) -> Self:
+        return cls(url=f"https://{Constants.API_ROOT}/pages/{pageId}")
 
 class RequestError(Exception):
     def __init__(self, message: str, requestMethod: RequestMethod, endpoint: Endpoint, status: int, response: str):
@@ -61,36 +68,172 @@ class RequestError(Exception):
         orig = super().__str__()
         return f"SolidarityTechAPI: [{self.status}]Recieved \"{self.response}\" for {self.requestMethod} on {self.endpoint.url()}: {orig}"
 
+class STAPIException(Exception):
+    pass
+
 @dataclass(frozen=True)
 class APIConfig:
     """
     Config object for the API instance
     """
     token: str
+    scopeId: int
+
+class LocationAddress:
+    def __init__(self, address: str) -> None:
+        self.address = address
+
+    # @classmethod
+    # def fromUrl(cls, url: str) -> Self:
+    #     return cls(address=url)
+
+    @classmethod
+    def fromFullStreetAddress(cls, fullStreetAddress: str) -> Self:
+        return cls(address=fullStreetAddress)
+
+    @classmethod
+    def fromStreetAddress(cls, streetAddress: str, city: str, state: str, zipcode: str) -> Self:
+        return cls(address=f"{streetAddress}, {city} {state}, {zipcode}")
+
+    @classmethod
+    def anonymousStreetAddress(cls) -> Self:
+        return cls(address="-, Austin TX, 78701")
+
 
 @dataclass(frozen=True)
 class CreateEventInfo:
     """
     Parameters needed to create an event
     """
-    pass
+    title: str
+    start: DateTimeWithAcceptedTimeZone
+    end: DateTimeWithAcceptedTimeZone
+    locationAddress: LocationAddress | None
+    locationName: str | None
+    eventType: EventTypes
+    virtualMeetingLink: str | None
+    pageHTML: str
+    imageURL: str | None
+
+    @classmethod
+    def inPersonEvent(cls,
+        title: str, 
+        start: DateTimeWithAcceptedTimeZone, 
+        end: DateTimeWithAcceptedTimeZone,
+        locationAddress: LocationAddress,
+        locationName: str,
+        imageURL: str,
+        pageHTML: str
+        ) -> Self:
+        return cls(title=title,
+                   start=start,
+                   end=end,
+                   locationAddress=locationAddress,
+                   locationName=locationName,
+                   eventType=EventTypes.IN_PERSON,
+                   virtualMeetingLink=None,
+                   imageURL=imageURL,
+                   pageHTML=pageHTML
+                   )
+
+    @classmethod
+    def anonymousInPersonEvent(cls,
+        title: str, 
+        start: DateTimeWithAcceptedTimeZone, 
+        end: DateTimeWithAcceptedTimeZone,
+        imageURL: str,
+        pageHTML: str
+        ) -> Self:
+        return cls(title=title,
+                    start=start,
+                    end=end,
+                    locationAddress=LocationAddress.anonymousStreetAddress(),
+                    locationName="Location will be sent to RSVPs",
+                    eventType=EventTypes.IN_PERSON,
+                    virtualMeetingLink=None,
+                    imageURL=imageURL,
+                    pageHTML=pageHTML
+                    )
+    
+    @classmethod
+    def hybridEvent(cls,
+        title: str, 
+        start: DateTimeWithAcceptedTimeZone, 
+        end: DateTimeWithAcceptedTimeZone,
+        locationAddress: LocationAddress,
+        locationName: str,
+        virtualMeetingLink: str,
+        imageURL: str,
+        pageHTML: str
+        ) -> Self:
+        return cls(title=title,
+                    start=start,
+                    end=end,
+                    locationAddress=locationAddress,
+                    locationName=locationName,
+                    eventType=EventTypes.HYBRID,
+                    virtualMeetingLink=virtualMeetingLink,
+                    imageURL=imageURL,
+                    pageHTML=pageHTML
+                    )
+
+    @classmethod
+    def virtualEvent(cls,
+        title: str, 
+        start: DateTimeWithAcceptedTimeZone, 
+        end: DateTimeWithAcceptedTimeZone,
+        virtualMeetingLink: str,
+        imageURL: str,
+        pageHTML: str
+        ) -> Self:
+        return cls(title=title,
+                    start=start,
+                    end=end,
+                    locationAddress=None,
+                    locationName=None,
+                    eventType=EventTypes.VIRTUAL,
+                    virtualMeetingLink=virtualMeetingLink,
+                    imageURL=imageURL,
+                    pageHTML=pageHTML
+                    )
+
 
 @dataclass(frozen=True)
 class CreateEventResponse:
     """
     The response from creating an event
     """
-    pass
+    eventId: int
+    eventManageURL: str
+    eventPageId: int
+    eventPageURL: str
 
 @dataclass(frozen=True)
-class MoveEventInfo:
+class CreateEventPageInfo:
+    """
+    The info needed to create an event page
+    """
+    eventId: int
+    pageHTML: str
+    imageURL: str | None
+
+@dataclass(frozen=True)
+class CreateEventPageResponse:
+    """
+    The response for creating an event page
+    """
+    eventPageId: int
+    eventPageURL: str
+
+@dataclass(frozen=True)
+class UpdateEventInfo:
     """
     Parameters needed to move an event
     """
     pass
 
 @dataclass(frozen=True)
-class MoveEventResponse:
+class UpdateEventResponse:
     """
     The response from moving an event
     """
@@ -131,10 +274,13 @@ class SolidarityTechAPI:
         # There should be a header that tells us how long to wait
         # If it doesn't exist wait 30 seconds
         if response.status_code == Constants.RETRY_STATUS:
+            interval = 30
             if Constants.RETRY_SEC_HEADER in response.headers:
-                return response.headers[Constants.RETRY_SEC_HEADER]
-            else:
-                return 30
+                try:
+                    interval = int(response.headers[Constants.RETRY_SEC_HEADER])
+                except ValueError:
+                    interval = 30
+            return interval
         # If we got any other error just wait 5 seconds
         return 5
     
@@ -200,16 +346,140 @@ class SolidarityTechAPI:
             params,
             body
         )
+        if response is None:
+            raise RequestError("Failed all retries", method, endpoint, -1, "None response object")
         raise RequestError("Failed all retries", method, endpoint, response.status_code, response.text)           
 
-    
-    def createEvent(self, eventInfo: CreateEventInfo, createPage=True) -> CreateEventResponse:
-        pass
 
-    def moveEvent(self, eventInfo: MoveEventInfo) -> MoveEventResponse:
+    def createEventPage(self, createEventPageInfo: CreateEventPageInfo) -> CreateEventPageResponse:
+        logger.info("Creating event page for %s", createEventPageInfo)
+        body = {
+            "content" : createEventPageInfo.pageHTML,
+        }
+        if createEventPageInfo.imageURL is not None:
+            body["image_url"] = createEventPageInfo.imageURL
+        createPageResponse = self._makeRequest(
+            endpoint=Endpoint.createEventPageEndpoint(eventId=createEventPageInfo.eventId),
+            method=RequestMethod.POST,
+            body=body,
+            params=None)
+        if createPageResponse.status_code == 401:
+            logger.error("Couldn't create event page due to missing API key: %s - %s", createPageResponse.text, createEventPageInfo)
+            raise STAPIException(f"Couldn't create event page due to missing API key: {createPageResponse.text} -{createEventPageInfo}")
+        if createPageResponse.status_code == 404:
+            logger.error("Couldn't create event page due to scope not found: %s - %s", createPageResponse.text, createEventPageInfo)
+            raise STAPIException(f"Couldn't create event page due to scope not found: {createPageResponse.text} -{createEventPageInfo}")
+        if createPageResponse.status_code == 422:
+            logger.error("Couldn't create event page due to validation error: %s - %s", createPageResponse.text, createEventPageInfo)
+            raise STAPIException(f"Couldn't create event page due to validation error: {createPageResponse.text} - {createEventPageInfo}")
+        if not createPageResponse.ok and createPageResponse.status_code != 409:
+            logger.error("Couldn't create event page due to unknown error: %d - %s - %s", createPageResponse.status_code, createPageResponse.text, createEventPageInfo)
+            raise STAPIException(f"Couldn't create event page due to unknown error: {createPageResponse.status_code} - {createPageResponse.text} - {createEventPageInfo}")
+        
+        createPageJson = createPageResponse.json()
+        if "data" not in createPageJson:
+            logger.error("Couldn't parse create event page response missing data object")
+            raise STAPIException("Couldn't parse create event page response missing data object")
+        data = createPageJson["data"]
+        if "event_page_id" not in data or data["event_page_id"] is None:
+            logger.error("Couldn't find event page id in data object after creation")
+            raise STAPIException("Couldn't find event page id in data object after creation")
+        if "event_page_url" not in data or data["event_page_url"]:
+            logger.error("Couldn't find event page url in data object after creation")
+            raise STAPIException("Couldn't find event page url in data object after creation")
+        eventPageId = data["event_page_id"]
+        if not isinstance(eventPageId, int):
+            eventPageId = int(eventPageId)
+        eventPageUrl = data["event_page_url"]
+        logger.info("Created event page for %s", createEventPageInfo)
+        return CreateEventPageResponse(eventPageId=eventPageId,eventPageURL=eventPageUrl)
+    
+    def createEvent(self, eventInfo: CreateEventInfo) -> CreateEventResponse:
+        body = {
+            "title" : eventInfo.title,
+            "event_type" : eventInfo.eventType.value,
+            "start_time" : eventInfo.start.unixTimestamp(),
+            "end_time" : eventInfo.end.unixTimestamp(),
+            "scope_id" : self._config.scopeId,
+            "scope_type" : "Chapter"
+        }
+        if eventInfo.eventType == EventTypes.VIRTUAL:
+            if eventInfo.virtualMeetingLink is None:
+                logger.error("Attempted to create a virtual event where the meeting link was none")
+                raise STAPIException("Attempted to create a virtual event where the meeting link was none")
+            body["location_address"] = eventInfo.virtualMeetingLink
+        elif eventInfo.eventType == EventTypes.HYBRID or eventInfo.eventType == EventTypes.IN_PERSON:
+            # Both hybrid and in person events require a non-null location address
+            if eventInfo.locationAddress is None:
+                logger.error("Attempted to create in person or hybrid event where the location address was none")
+                raise STAPIException("Attempted to create in person or hybrid event where the location address was none")
+            body["location_address"] = eventInfo.locationAddress.address
+            if eventInfo.locationName is not None:
+                body["location_name"] = eventInfo.locationName
+            if eventInfo.eventType == EventTypes.HYBRID:
+                if eventInfo.virtualMeetingLink is None:
+                    logger.error("Attempted to create a hrybid event where the meeting link was none")
+                    raise STAPIException("Attempted to create a hybrid event where the meeting link was none")
+                body["virtual_url"] = eventInfo.virtualMeetingLink
+        
+        createEventResponse = self._makeRequest(
+            endpoint=Endpoint.createEventEndpoint(),
+            method=RequestMethod.POST,
+            body=body,
+            params=None
+        )
+        if createEventResponse.status_code == 401:
+            logger.error("Couldn't create event due to missing API key: %s - %s", createEventResponse.text, eventInfo)
+            raise STAPIException(f"Couldn't create event due to missing API key: {createEventResponse.text} -{eventInfo}")
+        if createEventResponse.status_code == 404:
+            logger.error("Couldn't create event due to scope not found: %s - %s", createEventResponse.text, eventInfo)
+            raise STAPIException(f"Couldn't create event due to scope not found: {createEventResponse.text} -{eventInfo}")
+        if createEventResponse.status_code == 409:
+            logger.error("Couldn't create event due to duplicate event found: %s - %s", createEventResponse.text, eventInfo)
+            raise STAPIException(f"Couldn't create event due to duplicate event found:{createEventResponse.text} - {eventInfo}")
+        if createEventResponse.status_code == 422:
+            logger.error("Couldn't create event due to validation error: %s - %s", createEventResponse.text, eventInfo)
+            raise STAPIException(f"Couldn't create event due to validation error: {createEventResponse.text} - {eventInfo}")
+        if not createEventResponse.ok:
+            logger.error("Couldn't create event due to unknown error: %d - %s - %s", createEventResponse.status_code, createEventResponse.text, eventInfo)
+            raise STAPIException(f"Couldn't create event due to unknown error: {createEventResponse.status_code} - {createEventResponse.text} - {eventInfo}")
+
+        createEventJson = createEventResponse.json()
+        if "data" not in createEventJson:
+            logger.error("Couldn't parse create event response missing data object")
+            raise STAPIException("Couldn't parse create event response missing data object")
+        data = createEventJson["data"]
+        if "id" not in data or data["id"] is None:
+            logger.error("Couldn't find event id in data object after creation")
+            raise STAPIException("Couldn't find event id in data object after creation")
+        eventId = data["id"]
+        if not isinstance(eventId, int):
+            eventId = int(eventId)
+        eventManageURL = f"https://dashboard.solidarity.tech/events/{eventId}"
+
+        if "event_page_url" in data and data["event_page_url"] is not None and "event_page_id" in data and data["event_page_id"] is not None:
+            logger.info("Event page already exists. Created event %s", eventInfo)
+            eventPageURL = data["event_page_url"]
+            eventPageId = data["event_page_id"]
+            if not isinstance(eventPageId, int):
+                eventPageId = int(eventPageId)
+            return CreateEventResponse(eventId=eventId, eventManageURL= eventManageURL,eventPageURL=eventPageURL, eventPageId=eventPageId)
+        logger.info("Creating event page for %s", eventInfo)
+        eventPageResponse = self.createEventPage(createEventPageInfo=CreateEventPageInfo(
+            eventId=eventId,
+            pageHTML=eventInfo.pageHTML,
+            imageURL=eventInfo.imageURL
+            ))
+        logger.info("Successfully created event page for %s", eventInfo)
+        return CreateEventResponse(eventId=eventId, eventManageURL=eventManageURL, eventPageURL=eventPageResponse.eventPageURL, eventPageId=eventPageResponse.eventPageId)
+
+    def updateEvent(self, eventInfo: UpdateEventInfo) -> UpdateEventResponse:
         pass
 
     def deleteEvent(self, eventInfo: DeleteEventInfo):
+        """
+        Deletes an event. Throws RequestError on failure.
+        """
         logger.info("Attempting to delete event %d", eventInfo.eventId)
         response = self._makeRequest(
             endpoint=Endpoint.eventEndpoint(eventId=eventInfo.eventId),
