@@ -3,7 +3,7 @@ Module to interact with the Solidarity TechAPI
 """
 from dataclasses import dataclass
 from enum import Enum
-from typing import Self
+from typing import Self, Any
 import logging
 import time
 
@@ -12,6 +12,52 @@ import requests
 from ..timezones import DateTimeWithAcceptedTimeZone
 
 logger = logging.getLogger(__name__)
+
+class STAPIException(Exception):
+    pass
+
+class NullCheckedDict:
+    def __init__(self, d: dict[str,Any]) -> None:
+        if not isinstance(d, dict):
+            logger.error("Attempted to create NullCheckedDict with non-dict object %s", d)
+            raise STAPIException(f"Attempted to create NullCheckedDIct with non-dict object {d}")
+        self.d = d
+
+    def hasNonnull(self, key: str) -> bool:
+        if key not in self.d or self.d[key] is None or self.d[key] == "":
+            return False
+        return True
+
+    def getInt(self, key: str) -> int:
+        if not self.hasNonnull(key=key):
+            logger.error("Attempted to get an int for %s but the value is None or empty", key)
+            raise STAPIException(f"Attempted to get an int for {key} but the value is None or Empty")
+        v = self.d[key]
+        # Attempt to corece into int
+        if not isinstance(v, int):
+            try:
+                v = int(v)
+            except (ValueError,TypeError) as exc:
+                logger.error("Failed to coerece %s for key %s into an int", v, key)
+                raise STAPIException(f"Failed to coerce {v} for key {key} into an int") from exc
+        return v
+
+    def getString(self, key: str) -> str:
+        if not self.hasNonnull(key=key):
+            logger.error("Attempted to get an int for %s but the value is None or empty", key)
+            raise STAPIException(f"Attempted to get an int for {key} but the value is None or Empty")
+        v = self.d[key]
+        if not isinstance(v, str):
+            logger.error("Value %s for key %s is not a string", v, key)
+            raise STAPIException(f"Value {v} for key {key} is not a string")
+        return v
+
+    def getObject(self, key: str) -> Any:
+        if not self.hasNonnull(key=key):
+            logger.error("Attempted to get an object for %s but the value is None or empty", key)
+            raise STAPIException(f"Attempted to get an object for {key} but the value is None or empty")
+        return self.d[key]
+    
 
 class Constants:
     RETRY_STATUS = 429
@@ -67,9 +113,6 @@ class RequestError(Exception):
     def __str__(self) -> str:
         orig = super().__str__()
         return f"SolidarityTechAPI: [{self.status}]Recieved \"{self.response}\" for {self.requestMethod} on {self.endpoint.url()}: {orig}"
-
-class STAPIException(Exception):
-    pass
 
 @dataclass(frozen=True)
 class APIConfig:
@@ -226,18 +269,18 @@ class CreateEventPageResponse:
     eventPageURL: str
 
 @dataclass(frozen=True)
-class UpdateEventInfo:
+class UpdateEventTitleInfo:
     """
     Parameters needed to move an event
     """
-    pass
+    newTitle: str
+    eventId: int
 
 @dataclass(frozen=True)
-class UpdateEventResponse:
+class UpdateEventTitleResponse:
     """
     The response from moving an event
     """
-    pass
 
 @dataclass(frozen=True)
 class DeleteEventInfo:
@@ -351,6 +394,24 @@ class SolidarityTechAPI:
         raise RequestError("Failed all retries", method, endpoint, response.status_code, response.text)           
 
 
+    def _checkCommonStatusErrors(self, response: requests.Response, message: str, checkOk: bool = True):
+        """
+        Logs error and throws exception for 401, 404, and 422 which is common among many APIs
+        """
+        if response.status_code == 401:
+            logger.error("Recieved failure status 401 for invalid API key: %s", message)
+            raise STAPIException(f"Recieved failure status 401 for invalid API key: {message}")
+        if  response.status_code == 404:
+            logger.error("Recieved failure 404 for not found: %s", message)
+            raise STAPIException(f"Recieved failure 404 for not found: {message}")
+        if response.status_code == 422:
+            logger.error("Recieved failure 422 for validation error: %s - %s", response.text, message)
+            raise STAPIException(f"Recieved failure 422 for validation error: {response.text} - {message}")
+        if checkOk and not response.ok:
+            logger.error("Recieved unknown error: %d - %s - %s", response.status_code, response.text, message)
+            raise STAPIException(f"Recieved unknown error: {response.status_code} - {response.text} - {message}")
+
+
     def createEventPage(self, createEventPageInfo: CreateEventPageInfo) -> CreateEventPageResponse:
         logger.info("Creating event page for %s", createEventPageInfo)
         body = {
@@ -363,34 +424,17 @@ class SolidarityTechAPI:
             method=RequestMethod.POST,
             body=body,
             params=None)
-        if createPageResponse.status_code == 401:
-            logger.error("Couldn't create event page due to missing API key: %s - %s", createPageResponse.text, createEventPageInfo)
-            raise STAPIException(f"Couldn't create event page due to missing API key: {createPageResponse.text} -{createEventPageInfo}")
-        if createPageResponse.status_code == 404:
-            logger.error("Couldn't create event page due to scope not found: %s - %s", createPageResponse.text, createEventPageInfo)
-            raise STAPIException(f"Couldn't create event page due to scope not found: {createPageResponse.text} -{createEventPageInfo}")
-        if createPageResponse.status_code == 422:
-            logger.error("Couldn't create event page due to validation error: %s - %s", createPageResponse.text, createEventPageInfo)
-            raise STAPIException(f"Couldn't create event page due to validation error: {createPageResponse.text} - {createEventPageInfo}")
+        # Don't check OK since we accept OK and 409 as success
+        self._checkCommonStatusErrors(createPageResponse, f"Failed to create page for {createEventPageInfo}", checkOk=False)
         if not createPageResponse.ok and createPageResponse.status_code != 409:
             logger.error("Couldn't create event page due to unknown error: %d - %s - %s", createPageResponse.status_code, createPageResponse.text, createEventPageInfo)
             raise STAPIException(f"Couldn't create event page due to unknown error: {createPageResponse.status_code} - {createPageResponse.text} - {createEventPageInfo}")
         
-        createPageJson = createPageResponse.json()
-        if "data" not in createPageJson:
-            logger.error("Couldn't parse create event page response missing data object")
-            raise STAPIException("Couldn't parse create event page response missing data object")
-        data = createPageJson["data"]
-        if "event_page_id" not in data or data["event_page_id"] is None:
-            logger.error("Couldn't find event page id in data object after creation")
-            raise STAPIException("Couldn't find event page id in data object after creation")
-        if "event_page_url" not in data or data["event_page_url"]:
-            logger.error("Couldn't find event page url in data object after creation")
-            raise STAPIException("Couldn't find event page url in data object after creation")
-        eventPageId = data["event_page_id"]
-        if not isinstance(eventPageId, int):
-            eventPageId = int(eventPageId)
-        eventPageUrl = data["event_page_url"]
+        createPageJson = NullCheckedDict(d=createPageResponse.json())
+        data = NullCheckedDict(d=createPageJson.getObject("data"))
+
+        eventPageId = data.getInt("event_page_id")
+        eventPageUrl = data.getString("event_page_url")
         logger.info("Created event page for %s", createEventPageInfo)
         return CreateEventPageResponse(eventPageId=eventPageId,eventPageURL=eventPageUrl)
     
@@ -428,41 +472,17 @@ class SolidarityTechAPI:
             body=body,
             params=None
         )
-        if createEventResponse.status_code == 401:
-            logger.error("Couldn't create event due to missing API key: %s - %s", createEventResponse.text, eventInfo)
-            raise STAPIException(f"Couldn't create event due to missing API key: {createEventResponse.text} -{eventInfo}")
-        if createEventResponse.status_code == 404:
-            logger.error("Couldn't create event due to scope not found: %s - %s", createEventResponse.text, eventInfo)
-            raise STAPIException(f"Couldn't create event due to scope not found: {createEventResponse.text} -{eventInfo}")
-        if createEventResponse.status_code == 409:
-            logger.error("Couldn't create event due to duplicate event found: %s - %s", createEventResponse.text, eventInfo)
-            raise STAPIException(f"Couldn't create event due to duplicate event found:{createEventResponse.text} - {eventInfo}")
-        if createEventResponse.status_code == 422:
-            logger.error("Couldn't create event due to validation error: %s - %s", createEventResponse.text, eventInfo)
-            raise STAPIException(f"Couldn't create event due to validation error: {createEventResponse.text} - {eventInfo}")
-        if not createEventResponse.ok:
-            logger.error("Couldn't create event due to unknown error: %d - %s - %s", createEventResponse.status_code, createEventResponse.text, eventInfo)
-            raise STAPIException(f"Couldn't create event due to unknown error: {createEventResponse.status_code} - {createEventResponse.text} - {eventInfo}")
+        self._checkCommonStatusErrors(createEventResponse, f"Failed to create event for {eventInfo}")
 
-        createEventJson = createEventResponse.json()
-        if "data" not in createEventJson:
-            logger.error("Couldn't parse create event response missing data object")
-            raise STAPIException("Couldn't parse create event response missing data object")
-        data = createEventJson["data"]
-        if "id" not in data or data["id"] is None:
-            logger.error("Couldn't find event id in data object after creation")
-            raise STAPIException("Couldn't find event id in data object after creation")
-        eventId = data["id"]
-        if not isinstance(eventId, int):
-            eventId = int(eventId)
+        createEventJson = NullCheckedDict(d=createEventResponse.json())
+        data = NullCheckedDict(d=createEventJson.getObject("data"))
+        eventId = data.getInt("id")
         eventManageURL = f"https://dashboard.solidarity.tech/events/{eventId}"
 
-        if "event_page_url" in data and data["event_page_url"] is not None and "event_page_id" in data and data["event_page_id"] is not None:
+        if data.hasNonnull("event_page_url") and data.hasNonnull("event_page_id"):
             logger.info("Event page already exists. Created event %s", eventInfo)
-            eventPageURL = data["event_page_url"]
-            eventPageId = data["event_page_id"]
-            if not isinstance(eventPageId, int):
-                eventPageId = int(eventPageId)
+            eventPageURL = data.getString("event_page_url")
+            eventPageId = data.getInt("event_page_id")
             return CreateEventResponse(eventId=eventId, eventManageURL= eventManageURL,eventPageURL=eventPageURL, eventPageId=eventPageId)
         logger.info("Creating event page for %s", eventInfo)
         eventPageResponse = self.createEventPage(createEventPageInfo=CreateEventPageInfo(
@@ -473,7 +493,8 @@ class SolidarityTechAPI:
         logger.info("Successfully created event page for %s", eventInfo)
         return CreateEventResponse(eventId=eventId, eventManageURL=eventManageURL, eventPageURL=eventPageResponse.eventPageURL, eventPageId=eventPageResponse.eventPageId)
 
-    def updateEvent(self, eventInfo: UpdateEventInfo) -> UpdateEventResponse:
+    # TODO: Implement updating an event, it will be a bit more complicated since we will need to manage the page vs the event vs the session
+    def updateEventTitle(self, eventInfo: UpdateEventTitleInfo):
         pass
 
     def deleteEvent(self, eventInfo: DeleteEventInfo):
@@ -487,10 +508,15 @@ class SolidarityTechAPI:
             body=None,
             params=None
         )
-        jsonResponse = response.json()
-        eventPageId = jsonResponse["event_page_id"]
+        self._checkCommonStatusErrors(response, message=f"Failed to delete event {eventInfo}")
+        logger.info("Event deleted, checking page")
+        jsonResponse = NullCheckedDict(d=response.json())
+        if not jsonResponse.hasNonnull("event_page_id"):
+            logger.info("Event had no page, done.")
+            return
+        eventPageId = jsonResponse.getInt("event_page_id")
         logger.info("Attempting to unpublish event page %d", eventPageId)
-        self._makeRequest(
+        response = self._makeRequest(
             endpoint=Endpoint.pageEndpoint(pageId=eventPageId),
             method=RequestMethod.PATCH,
             body={
@@ -498,3 +524,5 @@ class SolidarityTechAPI:
             },
             params=None
         )
+        self._checkCommonStatusErrors(response, message=f"Failed to unpublish page {eventPageId}")
+        logger.info("Unpublished page %d", eventPageId)

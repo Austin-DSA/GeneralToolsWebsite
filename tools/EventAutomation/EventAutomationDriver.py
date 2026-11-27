@@ -26,15 +26,15 @@ class EventPublishException(Exception):
 
 @dataclasses.dataclass
 class Conflict:
-    class ConflictType:
-        ZOOM = 0
-        GCAL = 1
-
     type: int
     title: str
     start: DateTimeWithAcceptedTimeZone
     end: DateTimeWithAcceptedTimeZone
     zoomUser: str | None
+
+    class ConflictType:
+        ZOOM = 0
+        GCAL = 1
 
 @dataclasses.dataclass
 class EventPublishResult:
@@ -73,9 +73,14 @@ class ANEventPublishResult(EventPublishResult):
 @dataclasses.dataclass
 class STEventPublishResult(EventPublishResult):
     # Results if valid, if UNKOWN occurs, some of these results may be filled and the caller should check 
-    eventId: str | None = None
+    eventId: int | None = None
+    eventPageId: int | None = None
     shareLink: str | None = None
-    manageLink: str | None = None  
+    manageLink: str | None = None
+
+    @classmethod
+    def fromPublishResult(cls, result: EventPublishResult, eventId: int | None, shareLink: str | None, manageLink: str | None, eventPageId: int | None) -> typing.Self:
+        return cls(**dataclasses.asdict(result), eventId = eventId, shareLink = shareLink, manageLink = manageLink, eventPageId=eventPageId)  
 
 #!SECTION
 
@@ -96,6 +101,17 @@ class EventTypes(Enum):
         logger.error("EventPublisher: Attempted to convert undefined event type to ANEventType %s", str(self))
         raise EventPublishException(f"EventPublisher: Attempted to convert undefined event type to ANEventType {self}")
 
+    def toSTEventType(self) -> SolidarityTechAPI.EventTypes:
+        if self == EventTypes.VIRTUAL:
+            return SolidarityTechAPI.EventTypes.VIRTUAL
+        elif self == EventTypes.IN_PERSON:
+            return SolidarityTechAPI.EventTypes.IN_PERSON
+        elif self == EventTypes.HYBRID:
+            return SolidarityTechAPI.EventTypes.HYBRID
+        logger.error("EventPublisher: Attempted to convert undefined event type to STEventType %s", str(self))
+        raise EventPublishException(f"EventPublisher: Attempted to convert undefined event type to STEventType {self}")
+        
+
 
 @dataclasses.dataclass
 class EventInfo:
@@ -103,6 +119,7 @@ class EventInfo:
     eventType : EventTypes
     start: DateTimeWithAcceptedTimeZone
     end: DateTimeWithAcceptedTimeZone
+    descriptionHTML: str
 
     locationName: str
     streetAddress: str
@@ -115,12 +132,10 @@ class EventInfo:
 
 @dataclasses.dataclass
 class STEventInfo(EventInfo):
-    pageHTML: str
     imageURL: str | None
 
 @dataclasses.dataclass
 class ANEventInfo(EventInfo):
-    description: str
     instructions: str = ""
     country: str = "US"
     
@@ -253,7 +268,7 @@ class _EventHostPublisher[T]:
 
 
 class _ANEventHosterPublisher(_EventHostPublisher[ActionNetworkAutomation.EventConfirmationInfo]):
-    def publishToHost(self, eventInfo: EventInfo, config: Config, zoomLink: str | None) -> _EventHostPublisherResult:
+    def publishToHost(self, eventInfo: EventInfo, config: Config, zoomLink: str | None) -> _EventHostPublisherResult[ActionNetworkAutomation.EventConfirmationInfo]:
         if not isinstance(config, ANConfig):
             logger.error("EventPublisher: Failed to publish to Action Network because was passed a config object that is not an ANConfig object")
             raise EventPublishException("EventPublisher: Failed to publish to Action Network because was passed a config object that is not an ANConfig object")
@@ -273,7 +288,7 @@ class _ANEventHosterPublisher(_EventHostPublisher[ActionNetworkAutomation.EventC
                         city=anEventInfo.city,
                         state=anEventInfo.state,
                         zip=anEventInfo.zip,
-                        description=anEventInfo.description,
+                        description=anEventInfo.descriptionHTML,
                         country=anEventInfo.country,
                         insturctions=f"Zoom: {zoomLink} \n\n {eventInfo.instructions}" if anEventInfo.zoomRequired() else eventInfo.instructions,
                         zoomLink= zoomLink if anEventInfo.zoomRequired() else None,
@@ -283,6 +298,33 @@ class _ANEventHosterPublisher(_EventHostPublisher[ActionNetworkAutomation.EventC
                 )
         return _EventHostPublisherResult(
             rsvpLink=r.directLink,
+            extraInfo=r
+        )
+
+class _STEventHosterPublisher(_EventHostPublisher[SolidarityTechAPI.CreateEventResponse]):
+    def publishToHost(self, eventInfo: EventInfo, config: Config, zoomLink: str | None) -> _EventHostPublisherResult[SolidarityTechAPI.CreateEventResponse]:
+        if not isinstance(config, STConfig):
+            logger.error("EventPublisher: Failed to publish to SolidarityTech because was passed a config object that is not an STConfig object")
+            raise EventPublishException("EventPublisher: Failed to publish to SolidarityTech because was passed a config object that is not an STConfig object")
+        if not isinstance(eventInfo, STEventInfo):
+            logger.error("EventPublisher: Failed to publish to SolidarityTech because was passed an event info object that is not an STEventInfo object")
+            raise EventPublishException("EventPublisher: Failed to publish to SolidarityTech because was passed an event info object that is not an STEventInfo object")
+        stConfig : STConfig = config
+        stEventInfo : STEventInfo = eventInfo
+        stAPI = SolidarityTechAPI.SolidarityTechAPI(config=stConfig.stConfig)
+        r = stAPI.createEvent(SolidarityTechAPI.CreateEventInfo(
+            title=stEventInfo.title,
+            start=stEventInfo.start,
+            end=stEventInfo.end,
+            locationAddress=SolidarityTechAPI.LocationAddress.fromStreetAddress(streetAddress=stEventInfo.streetAddress, city=stEventInfo.city, state=stEventInfo.state, zipcode=stEventInfo.zip),
+            locationName=stEventInfo.locationName,
+            eventType=stEventInfo.eventType.toSTEventType(),
+            virtualMeetingLink=zoomLink,
+            pageHTML=stEventInfo.descriptionHTML,
+            imageURL=stEventInfo.imageURL
+            ))
+        return _EventHostPublisherResult(
+            rsvpLink=r.eventPageURL,
             extraInfo=r
         )
 
@@ -350,7 +392,7 @@ def _publishEvent[T](eventInfo: EventInfo, config: Config, backend: _EventHostPu
                 title=eventInfo.title,
                 start=eventInfo.start,
                 end=eventInfo.end,
-                description=f'RSVP: <a href="{hostPublishResult.rsvpLink}">{hostPublishResult.rsvpLink}</a> \n\n {eventInfo.description}',
+                description=f'RSVP: <a href="{hostPublishResult.rsvpLink}">{hostPublishResult.rsvpLink}</a> \n\n {eventInfo.descriptionHTML}',
                 location=f"{eventInfo.streetAddress}, {eventInfo.city}, {eventInfo.state} {eventInfo.zip}",
             )
         )
@@ -368,7 +410,13 @@ def _publishEvent[T](eventInfo: EventInfo, config: Config, backend: _EventHostPu
 
 
 def publishEventST(eventInfo:STEventInfo, config: STConfig):
-    pass
+    logger.info("EventPublisher: Beginning publishing of event to SolidarityTech: %s", eventInfo)
+    r = _publishEvent(eventInfo=eventInfo, config=config, backend=_STEventHosterPublisher())
+    # If this is none then something went wrong like a conflict, so just pass along empty results with original error
+    if r.hostPublishResult is None:
+        return STEventPublishResult.fromPublishResult(result=r.result, eventId=None, shareLink=None, manageLink=None, eventPageId=None)
+    return STEventPublishResult.fromPublishResult(result=r.result, eventId=r.hostPublishResult.eventId, manageLink=r.hostPublishResult.eventManageURL, shareLink=r.hostPublishResult.eventPageURL, eventPageId=r.hostPublishResult.eventPageId)
+    
 
 # Shouldn't throw an exception
 def publishEventAN(eventInfo: ANEventInfo, config: ANConfig) -> ANEventPublishResult:
