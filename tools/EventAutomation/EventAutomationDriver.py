@@ -86,6 +86,18 @@ class STEventPublishResult(EventPublishResult):
 
 #SECTION - Config
 
+class EventHosts(Enum):
+    AN = 0
+    ST = 1
+
+    def toString(self) -> str:
+        if self == EventHosts.AN:
+            return "Action Network"
+        elif self == EventHosts.ST:
+            return "Solidarity Tech"
+        logger.error("EventPublisher: Attempted to convert unknown event host to str %s", str(self))
+        return f"Unknown - {self}"
+
 class EventTypes(Enum):
     VIRTUAL = 0
     IN_PERSON = 1
@@ -110,6 +122,17 @@ class EventTypes(Enum):
             return SolidarityTechAPI.EventTypes.HYBRID
         logger.error("EventPublisher: Attempted to convert undefined event type to STEventType %s", str(self))
         raise EventPublishException(f"EventPublisher: Attempted to convert undefined event type to STEventType {self}")
+
+    def toString(self) -> str:
+        if self == EventTypes.VIRTUAL:
+            return "Virtual"
+        elif self == EventTypes.IN_PERSON:
+            return "In Person"
+        elif self == EventTypes.HYBRID:
+            return "Hybrid"
+        logger.error("EventPublisher: Attempted to conver undefined event type to string %s", self)
+        # Don't throw exception since this can be used in UI code and could without a try
+        return f"Unknown - {self}"
         
 
 
@@ -126,6 +149,7 @@ class EventInfo:
     city: str
     state: str
     zip: str
+    country: str
 
     def zoomRequired(self) -> bool:
         return self.eventType == EventTypes.VIRTUAL or self.eventType == EventTypes.HYBRID
@@ -136,9 +160,7 @@ class STEventInfo(EventInfo):
 
 @dataclasses.dataclass
 class ANEventInfo(EventInfo):
-    instructions: str = ""
-    country: str = "US"
-    
+    instructions: str = ""  
 
 @dataclasses.dataclass
 class Config:
@@ -316,7 +338,7 @@ class _STEventHosterPublisher(_EventHostPublisher[SolidarityTechAPI.CreateEventR
             title=stEventInfo.title,
             start=stEventInfo.start,
             end=stEventInfo.end,
-            locationAddress=SolidarityTechAPI.LocationAddress.fromStreetAddress(streetAddress=stEventInfo.streetAddress, city=stEventInfo.city, state=stEventInfo.state, zipcode=stEventInfo.zip),
+            locationAddress=SolidarityTechAPI.LocationAddress.fromStreetAddress(streetAddress=stEventInfo.streetAddress, city=stEventInfo.city, state=stEventInfo.state, zipcode=stEventInfo.zip, country=stEventInfo.country),
             locationName=stEventInfo.locationName,
             eventType=stEventInfo.eventType.toSTEventType(),
             virtualMeetingLink=zoomLink,
