@@ -281,6 +281,7 @@ class NewEventForm(forms.Form):
         eventType = formData[NewEventForm.Keys.EVENT_TYPE]
         if host == EventAutomationDriver.EventHosts.AN:
             eventInfo = EventAutomationDriver.ANEventInfo(
+                eventHost=host,
                 title=formData[NewEventForm.Keys.TITLE],
                 start=DateTimeWithAcceptedTimeZone(wallTime=start, zoneName=timezoneStr),
                 end=DateTimeWithAcceptedTimeZone(wallTime=end, zoneName=timezoneStr),
@@ -298,6 +299,7 @@ class NewEventForm(forms.Form):
             imageUrlRaw =  formData[NewEventForm.Keys.IMAGE_URL]
             imageUrl = imageUrlRaw if imageUrlRaw is not None and imageUrlRaw != "" else None
             eventInfo = EventAutomationDriver.STEventInfo(
+                eventHost=host,
                 title=formData[NewEventForm.Keys.TITLE],
                 start=DateTimeWithAcceptedTimeZone(wallTime=start, zoneName=timezoneStr),
                 end=DateTimeWithAcceptedTimeZone(wallTime=end, zoneName=timezoneStr),

@@ -6,9 +6,9 @@ from django.urls import path, re_path
 
 from tools.merch import merchViews
 from tools.merch import merchAPIs
+import tools.events.views as eventViews
 from . import views
 from . import accessViews
-from . import eventViews
 from . import linkTreeViews
 from . import ownerViews
 

@@ -135,12 +135,12 @@ class LocationAddress:
         return cls(address=fullStreetAddress)
 
     @classmethod
-    def fromStreetAddress(cls, streetAddress: str, city: str, state: str, zipcode: str) -> Self:
-        return cls(address=f"{streetAddress}, {city} {state}, {zipcode}")
+    def fromStreetAddress(cls, streetAddress: str, city: str, state: str, zipcode: str, country: str) -> Self:
+        return cls(address=f"{streetAddress}, {city} {state}, {zipcode} {country}")
 
     @classmethod
     def anonymousStreetAddress(cls) -> Self:
-        return cls(address="-, Austin TX, 78701")
+        return cls(address="-, Austin TX, 78701 US")
 
 
 @dataclass(frozen=True)

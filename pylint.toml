@@ -1,5 +1,6 @@
 [tool.pylint.MAIN]
-load-plugins = "pylint_django"
+load-plugins = ["pylint_django"]
+django-settings-module = "settings"
 
 [tool.pylint.messages_control]
 disable= [

@@ -22,7 +22,7 @@ standard-time side); it is the single, documented place the fold is decided.
 Storage and display never trigger it, because they carry the wall time as-is.
 """
 import datetime
-
+import dataclasses
 import pytz
 
 
@@ -46,13 +46,15 @@ TZ_TO_ZOOM_TZ = {
     'US/Pacific' : "America/Los_Angeles"
 }
 
+@dataclasses.dataclass
 class DateTimeWithAcceptedTimeZone:
     """A literal wall time plus the accepted IANA zone it is read in.
 
     Construct from an already-localized datetime via :meth:`fromLocalized`, or
     from a serialized wall-time ISO string via :meth:`fromWallIso`.
     """
-
+    _wall : datetime.datetime
+    _zoneName : str
     def __init__(self, wallTime: datetime.datetime, zoneName: str):
         _requireAcceptedZone(zoneName)
         if wallTime.tzinfo is not None:

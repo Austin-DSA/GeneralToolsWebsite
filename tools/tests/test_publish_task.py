@@ -45,8 +45,8 @@ def makeEventInfo(**overrides):
 def publishedResult(**overrides):
     fields = dict(
         type=EventAutomationDriver.Result.ResultType.PUBLISHED,
-        anManageLink="https://an.example/manage",
-        anShareLink="https://an.example/share",
+        manageLink="https://an.example/manage",
+        shareLink="https://an.example/share",
         gCalLink="https://gcal.example/event",
         zoomLink="https://zoom.example/j/123",
         zoomAccount="events@austindsa.org",
@@ -125,8 +125,8 @@ class PublishEventJobDirectTests(TestCase):
         self.assertEqual(event.authorizer, self.creator)
         self.assertEqual(event.owner, self.owner)
         self.assertEqual(event.reason, "Created by approved authorizer")
-        self.assertEqual(event.anShareLink, "https://an.example/share")
-        self.assertEqual(event.anManageLink, "https://an.example/manage")
+        self.assertEqual(event.shareLink, "https://an.example/share")
+        self.assertEqual(event.manageLink, "https://an.example/manage")
         self.assertEqual(event.gCalLink, "https://gcal.example/event")
         self.assertEqual(event.zoomLink, "https://zoom.example/j/123")
         self.assertEqual(event.zoomAccount, "events@austindsa.org")
@@ -285,7 +285,7 @@ class PublishEventJobDelegatedTests(TestCase):
         self.assertEqual(event.authorizer, self.approver)
         self.assertEqual(event.owner, self.owner)
         self.assertEqual(event.reason, "Looks good")
-        self.assertEqual(event.anShareLink, "https://an.example/share")
+        self.assertEqual(event.shareLink, "https://an.example/share")
 
     def test_published_emails_approver_and_requester(self):
         job = self.makeDelegatedJob()
@@ -369,8 +369,8 @@ class PublishEventJobDemoModeTests(TestCase):
         sleep.assert_called_once_with(2)
         self.assertEqual(job.status, PublishJob.Status.PUBLISHED)
         event = job.postedEvent
-        self.assertEqual(event.anShareLink, "https://actionnetwork.org/events/demo-event")
-        self.assertEqual(event.anManageLink, "https://actionnetwork.org/events/demo-event/manage")
+        self.assertEqual(event.shareLink, "https://actionnetwork.org/events/demo-event")
+        self.assertEqual(event.manageLink, "https://actionnetwork.org/events/demo-event/manage")
         self.assertEqual(event.gCalLink, "https://calendar.google.com/calendar/u/0/r/eventedit")
         self.assertEqual(event.zoomLink, "https://us02web.zoom.us/j/0000000000")
         self.assertEqual(event.zoomAccount, "events@austindsa.org (demo)")
@@ -410,4 +410,4 @@ class PublishEventJobDemoModeTests(TestCase):
         self.assertEqual(job.status, PublishJob.Status.PUBLISHED)
         self.assertEqual(event.status, DelegatedEvents.Status.APPROVED)
         self.assertEqual(event.approver, self.approver)
-        self.assertEqual(job.postedEvent.anShareLink, "https://actionnetwork.org/events/demo-event")
+        self.assertEqual(job.postedEvent.shareLink, "https://actionnetwork.org/events/demo-event")

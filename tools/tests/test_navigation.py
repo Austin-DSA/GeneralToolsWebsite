@@ -195,7 +195,7 @@ def _makePostedEvent(title) -> PostedEvents:
         locationName="", streetAddress="", city="", state="", zip="", country="",
         description="", instructions="",
         dateCreated=eventMoment, datePublished=eventMoment,
-        anManageLink="", anShareLink="", gCalLink="", zoomLink="", zoomAccount="",
+        manageLink="", shareLink="", gCalLink="", zoomLink="", zoomAccount="",
         reason="",
     )
 

@@ -7,8 +7,8 @@
   <div class="alert alert-success">Your event was published successfully and a confirmation email was sent to your email.</div>
   <h2 class="section-title">Your links</h2>
   <dl class="detail-grid">
-    <dt>Action Network Share</dt><dd><a href="{{anShareLink}}">{{anShareLink}}</a></dd>
-    <dt>Action Network Manage</dt><dd><a href="{{anManageLink}}">{{anManageLink}}</a></dd>
+    <dt>Action Network Share</dt><dd><a href="{{shareLink}}">{{shareLink}}</a></dd>
+    <dt>Action Network Manage</dt><dd><a href="{{manageLink}}">{{manageLink}}</a></dd>
     {% comment %} Some events may not have a zoom link {% endcomment %}
     {% if zoomLink %}
     <dt>Zoom{% if zoomAccount %} ({{zoomAccount}}){% endif %}</dt><dd><a href="{{zoomLink}}">{{zoomLink}}</a></dd>

@@ -80,9 +80,9 @@ class PublishJobAdmin(admin.ModelAdmin):
     list_display = ("id", "kindLabel", "statusLabel", "creator", "createdAt", "finishedAt")
     list_filter = ("status", "kind", "createdAt")
     readonly_fields = (
-        "kind", "status", "payload", "conflicts", "errorMessage",
+        "kind", "status", "conflicts", "errorMessage",
         "creator", "owner", "postedEvent", "delegatedEvent",
-        "createdAt", "startedAt", "finishedAt",
+        "createdAt", "startedAt", "finishedAt", "eventInfo"
     )
 
     @admin.display(description="Kind")

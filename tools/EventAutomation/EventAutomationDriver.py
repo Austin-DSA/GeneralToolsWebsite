@@ -6,7 +6,7 @@ import typing
 import dataclasses
 import traceback
 import abc
-from enum import Enum
+from enum import IntEnum
 
 from . import ActionNetworkAutomation
 from . import GoogleCalendarAPI
@@ -63,12 +63,12 @@ class EventPublishResult:
 @dataclasses.dataclass
 class ANEventPublishResult(EventPublishResult):
     # Results if valid, if UNKOWN occurs, some of these results may be filled and the caller should check
-    anManageLink: str | None = None
-    anShareLink: str | None = None
+    manageLink: str | None = None
+    shareLink: str | None = None
 
     @classmethod
-    def fromPublishResult(cls, result: EventPublishResult, anManageLink: str | None, anShareLink: str | None) -> typing.Self:
-        return cls(**dataclasses.asdict(result), anManageLink = anManageLink, anShareLink = anShareLink)
+    def fromPublishResult(cls, result: EventPublishResult, manageLink: str | None, shareLink: str | None) -> typing.Self:
+        return cls(**dataclasses.asdict(result), manageLink = manageLink, shareLink = shareLink)
 
 @dataclasses.dataclass
 class STEventPublishResult(EventPublishResult):
@@ -86,7 +86,7 @@ class STEventPublishResult(EventPublishResult):
 
 #SECTION - Config
 
-class EventHosts(Enum):
+class EventHosts(IntEnum):
     AN = 0
     ST = 1
 
@@ -98,10 +98,12 @@ class EventHosts(Enum):
         logger.error("EventPublisher: Attempted to convert unknown event host to str %s", str(self))
         return f"Unknown - {self}"
 
-class EventTypes(Enum):
-    VIRTUAL = 0
-    IN_PERSON = 1
+class EventTypes(IntEnum):
+    # These are in the same order as ANTypes so that older events still have same type as before
+    IN_PERSON = 0
+    VIRTUAL = 1
     HYBRID = 2
+    
 
     def toANEventType(self) -> int:
         if self == EventTypes.VIRTUAL:
@@ -140,6 +142,7 @@ class EventTypes(Enum):
 class EventInfo:
     title: str
     eventType : EventTypes
+    eventHost: EventHosts
     start: DateTimeWithAcceptedTimeZone
     end: DateTimeWithAcceptedTimeZone
     descriptionHTML: str
@@ -431,7 +434,7 @@ def _publishEvent[T](eventInfo: EventInfo, config: Config, backend: _EventHostPu
         return result
 
 
-def publishEventST(eventInfo:STEventInfo, config: STConfig):
+def publishEventST(eventInfo:STEventInfo, config: STConfig) -> STEventPublishResult:
     logger.info("EventPublisher: Beginning publishing of event to SolidarityTech: %s", eventInfo)
     r = _publishEvent(eventInfo=eventInfo, config=config, backend=_STEventHosterPublisher())
     # If this is none then something went wrong like a conflict, so just pass along empty results with original error
@@ -446,8 +449,8 @@ def publishEventAN(eventInfo: ANEventInfo, config: ANConfig) -> ANEventPublishRe
     r = _publishEvent(eventInfo=eventInfo, config=config, backend=_ANEventHosterPublisher())
     # If this is none then something went wrong like a conflict, so just pass along empty results with original error
     if r.hostPublishResult is None:
-        return ANEventPublishResult.fromPublishResult(result=r.result, anManageLink=None, anShareLink=None)
-    return ANEventPublishResult.fromPublishResult(result=r.result, anManageLink=r.hostPublishResult.manageLink, anShareLink=r.hostPublishResult.directLink)
+        return ANEventPublishResult.fromPublishResult(result=r.result, manageLink=None, shareLink=None)
+    return ANEventPublishResult.fromPublishResult(result=r.result, manageLink=r.hostPublishResult.manageLink, shareLink=r.hostPublishResult.directLink)
     
 
 #!SECTION
