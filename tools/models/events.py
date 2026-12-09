@@ -71,6 +71,12 @@ class EventInfo(models.Model):
 
     objects = EventInfoManager()
 
+    def getEventTypeStr(self) -> str:
+        return EventAutomationDriver.EventTypes(self.eventType).toString()
+
+    def getEventHostStr(self) -> str:
+        return EventAutomationDriver.EventHosts(self.eventHost).toString()
+    
     def zoomRequired(self) -> bool:
         return self.eventType == EventAutomationDriver.EventTypes.HYBRID or self.eventType == EventAutomationDriver.EventTypes.VIRTUAL
     
