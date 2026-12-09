@@ -4,10 +4,11 @@ Interface for the SecretManager. Will either call into dev or file secrets for i
 from tools.merch.squareConfig import SquareConfig
 import settings
 
-from ..EventAutomation.ZoomAPI import ZoomConfig
-from ..EventAutomation.ActionNetworkAutomation import ANAutomatorConfig
-from ..EventAutomation.GoogleCalendarAPI import GoogleCalendarConfig
-from ..WikiAutomation.OutlineAPI import OutlineConfig
+import tools.EventAutomation.SolidarityTechAPI as SolidarityTechAPI
+from tools.EventAutomation.ActionNetworkAutomation import ANAutomatorConfig
+from tools.EventAutomation.GoogleCalendarAPI import GoogleCalendarConfig
+from tools.EventAutomation.ZoomAPI import ZoomConfig
+from tools.WikiAutomation.OutlineAPI import OutlineConfig
 
 
 
@@ -25,7 +26,11 @@ def getZoomConfig() -> ZoomConfig:
     )
 
 
-def getANAutomatorConfig() -> ANAutomatorConfig:
+def getANAutomatorConfig() -> ANAutomatorConfig | None:
+    email = ANUserName()
+    password = ANPassword()
+    if not email or not password:
+        return None
     return ANAutomatorConfig(email=ANUserName(), password=ANPassword())
 
 
@@ -36,6 +41,12 @@ def getGCalConfig() -> GoogleCalendarConfig:
         delegateAccount=GoogleDelegateAccount(),
     )
 
+def getSolidarityTechConfig() -> SolidarityTechAPI.APIConfig | None:
+    token = SolidarityTechAPIToken()
+    scopeId = SolidarityTechScopeId()
+    if not token or scopeId is None:
+        return None
+    return SolidarityTechAPI.APIConfig(token, scopeId)
 
 def getWebsiteEmailAccountUserName() -> str:
     return WebsiteEmailAccountUsername()

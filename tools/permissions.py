@@ -103,7 +103,7 @@ class PermissionRights(models.Model):
 class RestAPIUserHasPermission(BasePermission):
     @staticmethod
     def createWithPerms(perms: list[str]) -> Callable[[None],"RestAPIUserHasPermission"]:
-        return partial(RestAPIUserHasPermission, perms)
+        return partial(RestAPIUserHasPermission, perms=perms)
 
     def __init__(self, perms):
         self.perms = perms

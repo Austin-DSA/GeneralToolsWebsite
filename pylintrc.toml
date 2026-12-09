@@ -1,6 +1,7 @@
-[tool.pylint.MAIN]
+[tool.pylint.main]
 load-plugins = ["pylint_django"]
 django-settings-module = "settings"
+init-hook = 'import sys; sys.path.append("."); import settings'
 
 [tool.pylint.messages_control]
 disable= [

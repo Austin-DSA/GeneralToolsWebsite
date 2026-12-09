@@ -91,7 +91,7 @@ class EventInfo(models.Model):
         return localTime
     
     def getEndLocalized(self) -> datetime.datetime:
-        utcTime = self.end
+        utcTime  = self.end
         # If naiive add in the UTC info
         if utcTime.tzinfo is None or utcTime.tzinfo.utcoffset(utcTime) is None:
             utcTimezone = pytz.utc
@@ -144,6 +144,8 @@ class EventInfo(models.Model):
 # List of all previously created events
 # All date-times are in UTC
 class PostedEvents(models.Model):
+    id : int # Keeps type checker happy
+
     dateCreated = models.DateTimeField()
     datePublished = models.DateTimeField()
 
@@ -192,6 +194,7 @@ class DelegatedEvents(models.Model):
         DENIED = 1
         APPROVED = 2
 
+    id: int # To keep pylance happy
 
     dateCreated = models.DateTimeField()
     dateReviewed = models.DateTimeField(null=True, blank=True, default=None)
@@ -254,7 +257,10 @@ class DelegatedEvents(models.Model):
 # result store is off). PostedEvents stays the truth of what was published;
 # this is the truth of what was attempted.
 class PublishJob(models.Model):
+    # To keep pylance happy
     objects: models.Manager["PublishJob"]
+    id : int
+
     class Status(IntEnum):
         PENDING = 0
         RUNNING = 1
@@ -338,6 +344,8 @@ class PublishJob(models.Model):
                 "zoomAccount": event.zoomAccount if event else "",
             }
         if self.status in (PublishJob.Status.CONFLICT, PublishJob.Status.UNRESOLVEABLE):
+            if not isinstance(self.conflicts, list):
+                return {"errorStr" : "Status says there are conflicts but conflict object is not a list"}
             return {"conflicts": [
                 {
                     "type": conflict["type"],

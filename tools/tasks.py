@@ -51,7 +51,7 @@ def syncLinkTreeWiki():
     try:
         call_command("sync_link_tree_wiki", quiet=True)
     except SystemExit as e:
-        if e.code is not None:
+        if e.code is not None and e.code != 0:
             logger.error(
                 "sync_link_tree_wiki reported errors (exit code %s)", e.code
             )
