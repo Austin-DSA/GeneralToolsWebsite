@@ -13,8 +13,7 @@ from django.test import TestCase
 
 from tools import tasks
 from tools.EventAutomation import EventAutomationDriver
-from tools.eventViews import _buildEventPayload
-from tools.models import DelegatedEvents, EventOwners, PostedEvents, PublishJob
+from tools.models import DelegatedEvents, EventOwners, PostedEvents, PublishJob, EventInfo
 from tools.tests.support import UserFactory, fastHashing
 from tools.timezones import DateTimeWithAcceptedTimeZone
 
@@ -23,11 +22,14 @@ CHICAGO = pytz.timezone("America/Chicago")
 
 
 def makeEventInfo(**overrides):
+    start = DateTimeWithAcceptedTimeZone(wallTime=datetime.datetime(2030, 7, 1, 18, 0), zoneName="America/Chicago")
+    end = DateTimeWithAcceptedTimeZone(wallTime=datetime.datetime(2030, 7, 1, 19, 0), zoneName="America/Chicago")
     fields = dict(
         title="Reading Group",
         eventType=2,  # HYBRID
-        start=DateTimeWithAcceptedTimeZone(wallTime=datetime.datetime(2030, 7, 1, 18, 0), zoneName="America/Chicago"),
-        end=DateTimeWithAcceptedTimeZone(wallTime=datetime.datetime(2030, 7, 1, 19, 0), zoneName="America/Chicago"),
+        start=start.utc(),
+        end=end.utc(),
+        timezone=start.zoneName,
         locationName="Little Walnut Creek Library",
         streetAddress="835 W Rundberg Ln",
         city="Austin",
@@ -36,15 +38,14 @@ def makeEventInfo(**overrides):
         description="Chapter reading group",
         instructions="Look for the red banner",
         country="US",
-        zoomRequired=True,
+        eventHost=0 # AN
     )
     fields.update(overrides)
-    return EventAutomationDriver.EventInfo(**fields)
-
+    return EventInfo.objects.create(**fields)
 
 def publishedResult(**overrides):
     fields = dict(
-        type=EventAutomationDriver.Result.ResultType.PUBLISHED,
+        type=EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED,
         manageLink="https://an.example/manage",
         shareLink="https://an.example/share",
         gCalLink="https://gcal.example/event",
@@ -52,7 +53,7 @@ def publishedResult(**overrides):
         zoomAccount="events@austindsa.org",
     )
     fields.update(overrides)
-    return EventAutomationDriver.Result(**fields)
+    return EventAutomationDriver.ANEventPublishResult(**fields)
 
 
 def gCalConflict():
@@ -85,15 +86,14 @@ class PublishEventJobDirectTests(TestCase):
 
     def makeDirectJob(self, ignoreResolveableConflicts=False, **infoOverrides):
         eventInfo = makeEventInfo(**infoOverrides)
-        payload = _buildEventPayload(eventInfo, ignoreResolveableConflicts)
         job = PublishJob.objects.create(
-            kind=PublishJob.Kind.DIRECT, payload=payload,
+            kind=PublishJob.Kind.DIRECT, eventInfo=eventInfo, ignoreResolveableConflicts=ignoreResolveableConflicts,
             creator=self.creator, owner=self.owner,
         )
         return job, eventInfo
 
     def runJob(self, job, result=None, sideEffect=None):
-        with mock.patch("tools.tasks.EventAutomationDriver.publishEvent",
+        with mock.patch("tools.tasks.EventAutomationDriver.publishEventAN",
                         return_value=result, side_effect=sideEffect) as publishEvent, \
              mock.patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount") as sendEmail:
             tasks.publishEventJob.call_local(job.id)
@@ -151,8 +151,8 @@ class PublishEventJobDirectTests(TestCase):
 
     def test_conflict_result_populates_conflicts_and_no_posted_event(self):
         job, _ = self.makeDirectJob()
-        result = EventAutomationDriver.Result(
-            type=EventAutomationDriver.Result.ResultType.CONFLICT,
+        result = EventAutomationDriver.ANEventPublishResult(
+            type=EventAutomationDriver.EventPublishResult.ResultType.CONFLICT,
             conflicts=[gCalConflict()],
         )
         _, sendEmail = self.runJob(job, result=result)
@@ -170,8 +170,8 @@ class PublishEventJobDirectTests(TestCase):
 
     def test_unresolveable_result_populates_conflicts(self):
         job, _ = self.makeDirectJob()
-        result = EventAutomationDriver.Result(
-            type=EventAutomationDriver.Result.ResultType.UNRESOLVEABLE_CONFLICT,
+        result = EventAutomationDriver.ANEventPublishResult(
+            type=EventAutomationDriver.EventPublishResult.ResultType.UNRESOLVEABLE_CONFLICT,
             conflicts=[zoomConflict()],
         )
         self.runJob(job, result=result)
@@ -181,8 +181,8 @@ class PublishEventJobDirectTests(TestCase):
 
     def test_unexpected_result_marks_failed_with_joined_error(self):
         job, _ = self.makeDirectJob()
-        result = EventAutomationDriver.Result(
-            type=EventAutomationDriver.Result.ResultType.UNEXPECTED,
+        result = EventAutomationDriver.ANEventPublishResult(
+            type=EventAutomationDriver.EventPublishResult.ResultType.UNEXPECTED,
             errorStr=["boom: ", "bang"],  # format_exception returns a list
         )
         self.runJob(job, result=result)
@@ -198,15 +198,6 @@ class PublishEventJobDirectTests(TestCase):
         self.assertEqual(job.status, PublishJob.Status.FAILED)
         self.assertIn("kaboom", job.errorMessage)
         self.assertIsNotNone(job.finishedAt)
-
-    def test_payload_version_mismatch_fails_without_publishing(self):
-        job, _ = self.makeDirectJob()
-        job.payload = {**job.payload, "payloadVersion": 99}
-        job.save()
-        publishEvent, _ = self.runJob(job)
-        publishEvent.assert_not_called()
-        self.assertEqual(job.status, PublishJob.Status.FAILED)
-        self.assertIn("payload version", job.errorMessage)
 
     def test_missing_job_logs_and_returns(self):
         with mock.patch("tools.tasks.EventAutomationDriver.publishEvent") as publishEvent, \
@@ -237,12 +228,9 @@ class PublishEventJobDelegatedTests(TestCase):
         )
 
     def makeDelegatedJob(self, reason="Looks good"):
-        eventInfo = self.event.getEventInfo()
-        payload = _buildEventPayload(eventInfo, ignoreResolveableConflicts=True)
-        payload["reason"] = reason
-        payload["approverId"] = self.approver.id
+        eventInfo = self.event.eventInfo
         return PublishJob.objects.create(
-            kind=PublishJob.Kind.DELEGATED, payload=payload,
+            kind=PublishJob.Kind.DELEGATED, eventInfo=eventInfo,ignoreResolveableConflicts=True,
             creator=self.approver, owner=self.owner, delegatedEvent=self.event,
         )
 
@@ -277,10 +265,10 @@ class PublishEventJobDelegatedTests(TestCase):
         self.assertEqual(self.event.reason, "Looks good")
 
         event = job.postedEvent
-        self.assertEqual(event.title, self.event.title)
-        self.assertEqual(event.start, self.event.start)  # already UTC on the row
-        self.assertEqual(event.end, self.event.end)
-        self.assertEqual(event.timezone, self.event.timezone)
+        self.assertEqual(event.title, self.event.eventInfo.title)
+        self.assertEqual(event.start, self.event.eventInfo.start)  # already UTC on the row
+        self.assertEqual(event.end, self.event.eventInfo.end)
+        self.assertEqual(event.timezone, self.event.eventInfo.timezone)
         self.assertEqual(event.creator, self.requester)
         self.assertEqual(event.authorizer, self.approver)
         self.assertEqual(event.owner, self.owner)
@@ -299,8 +287,8 @@ class PublishEventJobDelegatedTests(TestCase):
 
     def test_unresolveable_leaves_the_request_requested(self):
         job = self.makeDelegatedJob()
-        result = EventAutomationDriver.Result(
-            type=EventAutomationDriver.Result.ResultType.UNRESOLVEABLE_CONFLICT,
+        result = EventAutomationDriver.ANEventPublishResult(
+            type=EventAutomationDriver.EventPublishResult.ResultType.UNRESOLVEABLE_CONFLICT,
             conflicts=[zoomConflict()],
         )
         with mock.patch("tools.tasks.EventAutomationDriver.publishEvent", return_value=result), \
@@ -312,20 +300,6 @@ class PublishEventJobDelegatedTests(TestCase):
         self.assertEqual(self.event.status, DelegatedEvents.Status.REQUESTED)
         self.assertEqual(PostedEvents.objects.count(), 0)
         sendEmail.assert_not_called()
-
-    def test_deleted_approver_lands_in_failed(self):
-        # approverId pointing at a user deleted between enqueue and run
-        # surfaces through the broad except as FAILED (visible in admin).
-        job = self.makeDelegatedJob()
-        job.payload = {**job.payload, "approverId": 987654}
-        job.save()
-        with mock.patch("tools.tasks.EventAutomationDriver.publishEvent",
-                        return_value=publishedResult()), \
-             mock.patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount"):
-            tasks.publishEventJob.call_local(job.id)
-        job.refresh_from_db()
-        self.assertEqual(job.status, PublishJob.Status.FAILED)
-        self.assertIn("DoesNotExist", job.errorMessage)
 
 
 @fastHashing
@@ -386,22 +360,22 @@ class PublishEventJobDemoModeTests(TestCase):
         # The explicit assertion of the intentional behavior change: a
         # delegated approval on the demo box never reaches the driver and
         # still walks the full approve bookkeeping.
-        event = DelegatedEvents.objects.create(
+        eventInfo = EventInfo.objects.create(
             title="Tabling at the farmers market",
             start=datetime.datetime(2030, 7, 1, 23, 0, tzinfo=datetime.UTC),
             end=datetime.datetime(2030, 7, 2, 0, 0, tzinfo=datetime.UTC),
             timezone="America/Chicago",
             locationName="", streetAddress="", city="Austin", state="TX",
-            zip="", country="US", description="Flyers", instructions="",
+            zip="", country="US", description="Flyers", instructions=""
+        )
+        event = DelegatedEvents.objects.create(
+            eventInfo=eventInfo,
             dateCreated=datetime.datetime.now(datetime.UTC),
             creator=self.requester, owner=self.owner,
             status=DelegatedEvents.Status.REQUESTED,
         )
-        payload = _buildEventPayload(event.getEventInfo(), ignoreResolveableConflicts=True)
-        payload["reason"] = "Demo approve"
-        payload["approverId"] = self.approver.id
         job = PublishJob.objects.create(
-            kind=PublishJob.Kind.DELEGATED, payload=payload,
+            kind=PublishJob.Kind.DELEGATED, eventInfo=eventInfo,ignoreResolveableConflicts=True,
             creator=self.approver, owner=self.owner, delegatedEvent=event,
         )
         publishEvent, _ = self.runDemoJob(job)
