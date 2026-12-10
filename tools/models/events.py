@@ -33,7 +33,7 @@ class EventInfoManager(models.Manager):
             "zip" : eventInfo.zip,
             "country" : eventInfo.country,
         
-            "description" : eventInfo.country,
+            "description" : eventInfo.descriptionHTML,
             "instructions" : None,
         
             "imageURL" : None,
