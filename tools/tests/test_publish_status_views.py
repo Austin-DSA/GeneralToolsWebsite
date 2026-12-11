@@ -72,15 +72,15 @@ def makeEventInfo(**overrides):
 
 def publishedResult(**overrides):
     fields = dict(
-        type=EventAutomationDriver.Result.ResultType.PUBLISHED,
-        anManageLink="https://an.example/manage",
-        anShareLink="https://an.example/share",
+        type=EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED,
+        manageLink="https://an.example/manage",
+        shareLink="https://an.example/share",
         gCalLink="https://gcal.example/event",
         zoomLink="https://zoom.example/j/123",
         zoomAccount="events@austindsa.org",
     )
     fields.update(overrides)
-    return EventAutomationDriver.Result(**fields)
+    return EventAutomationDriver.ANEventPublishResult(**fields)
 
 
 def serializedGCalConflict(title="Tenant union mixer"):
@@ -101,8 +101,8 @@ def makePostedEvent(**overrides):
         locationName="", streetAddress="", city="", state="", zip="", country="",
         description="", instructions="",
         dateCreated=eventMoment, datePublished=eventMoment,
-        anManageLink="https://an.example/manage",
-        anShareLink="https://an.example/share",
+        manageLink="https://an.example/manage",
+        shareLink="https://an.example/share",
         gCalLink="https://gcal.example/event",
         zoomLink="https://zoom.example/j/123",
         zoomAccount="events@austindsa.org",

@@ -1,40 +1,41 @@
+"""
+Defines the views for event creation and approval
+"""
 import datetime
 import logging
 import dataclasses
-import pytz
 
 from django.shortcuts import render, redirect, get_object_or_404
 from django.http import HttpResponseForbidden, HttpResponseBadRequest, JsonResponse
 from django.contrib.auth.decorators import permission_required, login_required
-from django.contrib.auth.models import User
+# from django.contrib.auth.models import User
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 from django.views.generic.detail import DetailView
 from django.views.generic.list import ListView
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 
-from .EventAutomation import EventAutomationDriver
-from .SecretManager import SecretManager
-from .forms import NewEventForm, ApproveDelegatedEventForm
-from .EmailApi import EmailApi
-from .permissions import *
-from .tasks import publishEventJob
-from .timezones import DateTimeWithAcceptedTimeZone
-import dataclasses
-from .models import *
+from tools.EventAutomation import EventAutomationDriver
+from tools.SecretManager import SecretManager
+from tools.events.forms import NewEventForm, ApproveDelegatedEventForm
+# TODO: Convert to django email API
+from tools.EmailApi import EmailApi
+import tools.permissions as permissions
+from tools.tasks import publishEventJob
+import tools.models as models
 
 logger = logging.getLogger(__name__)
 
 # MARK: Detail and List View
 
 class DelegatedEventDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
-    permission_required = VIEW_DELEGATED_EVENTS
-    model = DelegatedEvents
+    permission_required = permissions.VIEW_DELEGATED_EVENTS
+    model = models.DelegatedEvents
     template_name = "tools/delegated-events/details.html"
 
 class DelegatedEventListView(LoginRequiredMixin, PermissionRequiredMixin,ListView):
-    permission_required = VIEW_DELEGATED_EVENTS
-    model = DelegatedEvents
+    permission_required = permissions.VIEW_DELEGATED_EVENTS
+    model = models.DelegatedEvents
     template_name = "tools/delegated-events/list.html"
 
     def get_context_data(self, **kwargs):
@@ -48,51 +49,19 @@ class DelegatedEventListView(LoginRequiredMixin, PermissionRequiredMixin,ListVie
         return context
 
 class PostedEventDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
-    permission_required = VIEW_PUBLISHED_EVENTS
-    model = PostedEvents
+    permission_required = permissions.VIEW_PUBLISHED_EVENTS
+    model = models.PostedEvents
     template_name = "tools/events/details.html"
 
 class PostedEventListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
-    permission_required = VIEW_PUBLISHED_EVENTS
-    model = PostedEvents
+    permission_required = permissions.VIEW_PUBLISHED_EVENTS
+    model = models.PostedEvents
     template_name = "tools/events/list.html"
 
 # MARK: Publish New Event
 
-def _buildEventPayload(eventInfo, ignoreResolveableConflicts) -> dict:
-    """Serialize an EventInfo into the PublishJob payload (schema
-    PublishJob.PAYLOAD_VERSION).
-
-    start/end are stored as the literal LOCAL WALL time (naive ISO), with the
-    accepted IANA zone carried once in "timezone". The datetime's own tzinfo is
-    deliberately NOT used to convey the zone: isoformat() would preserve only
-    the offset, and tasks._rehydrateEventInfo would get back a fixed-offset
-    tzinfo with no zone name (the issue #26 regression). DateTimeWithAcceptedTimeZone
-    keeps the wall time and the zone name as the two explicit facts they are, so
-    the round trip is lossless and stores exactly what the user entered. start/end
-    are already localized here (by convertToEventInfo / getEventInfo)."""
-    return {
-        "payloadVersion": PublishJob.PAYLOAD_VERSION,
-        "title": eventInfo.title,
-        "eventType": eventInfo.eventType,
-        "timezone": eventInfo.start.zoneName,
-        "startIso": eventInfo.start.wallIso(),
-        "endIso": eventInfo.end.wallIso(),
-        "locationName": eventInfo.locationName,
-        "streetAddress": eventInfo.streetAddress,
-        "city": eventInfo.city,
-        "state": eventInfo.state,
-        "zip": str(eventInfo.zip),
-        "country": eventInfo.country,
-        "description": eventInfo.description,
-        "instructions": eventInfo.instructions,
-        "zoomRequired": eventInfo.zoomRequired,
-        "ignoreResolveableConflicts": ignoreResolveableConflicts,
-    }
-
-
 @login_required
-@permission_required(PUBLISH_EVENT)
+@permission_required(permissions.PUBLISH_EVENT)
 def new_event(request):
     if request.method == "POST":
         logger.info("PublishEvent: Recieved submission of event to publish.")
@@ -102,12 +71,15 @@ def new_event(request):
             return render(request, "tools/new-event/unknown.html", {"errorStr": "The form could not be validated, please go back and try again."})
 
         eventInfo = form.convertToEventInfo()
+        if eventInfo is None:
+            logger.error("PublishEvent: Failed to get event info")
+            return render(request, "tools/new-event/unknown.html", {"errorStr": "The form could not be validated, please go back and try again."})
         logger.info("PublishEvent: Recieved event data %s", str(eventInfo))
 
         logger.info("PublishEvent: Getting Owner")
         formOwner = form.cleaned_data[NewEventForm.Keys.OWNER]
         try:
-            owner = EventOwners.objects.get(name = formOwner)
+            owner = models.EventOwners.objects.get(name = formOwner)
         except Exception as err:
             logger.exception("PublishEvent: Could not get event owner")
             raise err
@@ -132,18 +104,17 @@ def new_event(request):
         # drive Selenium); the POST just records a PublishJob and bounces to a
         # polling status page. The result therefore lives at a GET-able URL -
         # refresh and back-button safe, no form re-post.
-        job = PublishJob.objects.create(
-            kind=PublishJob.Kind.DIRECT,
-            payload=_buildEventPayload(
-                eventInfo,
-                ignoreResolveableConflicts,
-            ),
+        info = models.EventInfo.objects.createAndSaveFromEventInfoObject(eventInfo=eventInfo)
+        job = models.PublishJob.objects.create(
+            kind=models.PublishJob.Kind.DIRECT,
             creator=request.user,
             owner=owner,
+            ignoreResolveableConflicts=ignoreResolveableConflicts,
+            eventInfo=info
         )
-        publishEventJob(job.id)
-        logger.info("PublishEvent: Enqueued publish job %s for event %s", job.id, eventInfo.title)
-        return redirect("publish-status", jobId=job.id)
+        publishEventJob(job.pk)
+        logger.info("PublishEvent: Enqueued publish job %s for event %s", job.pk, eventInfo.title)
+        return redirect("publish-status", jobId=job.pk)
     else:
         form = NewEventForm(
             initial={
@@ -156,7 +127,7 @@ def new_event(request):
 # MARK: Delegated Events
 
 @login_required
-@permission_required(REQUEST_DELEGATED_EVENT)
+@permission_required(permissions.REQUEST_DELEGATED_EVENT)
 def new_delegated_event(request):
     if request.method == "POST":
         logger.info("PublishDelegatedEvent: Recieved submission of event to publish.")
@@ -170,12 +141,15 @@ def new_delegated_event(request):
             return render(request, "tools/new-delegated-event/error.html", {"errorStr": "The form could not be validated, please go back and try again."})
 
         eventInfo = form.convertToEventInfo()
+        if eventInfo is None:
+            logger.error("PublishDelegatedEvent: Failed to get event info")
+            return render(request, "tools/new-event/unknown.html", {"errorStr": "The form could not be validated, please go back and try again."})
         logger.info("PublishDelegatedEvent: Recieved event data %s", str(eventInfo))
 
         logger.info("PublishDelegatedEvent: Getting Owner")
         formOwner = form.cleaned_data[NewEventForm.Keys.OWNER]
         try:
-            owner = EventOwners.objects.get(name = formOwner)
+            owner = models.EventOwners.objects.get(name = formOwner)
         except Exception as err:
             logger.exception("PublishDelegatedEvent: Could not get event owner")
             raise err
@@ -197,52 +171,55 @@ def new_delegated_event(request):
         zoomConfig = SecretManager.getZoomConfig()
         anConfig = SecretManager.getANAutomatorConfig()
         gCalConfig = SecretManager.getGCalConfig()
+        stConfig = SecretManager.getSolidarityTechConfig()
 
         ignoreResolveableConflicts = form.cleaned_data[
             NewEventForm.Keys.IGNORE_RESOLVEABLE_CONFLICTS
         ]
-
+        
         logger.info("PublishDelegatedEvent: Check for conflicts")
-        result = EventAutomationDriver.publishEvent(
-            eventInfo=eventInfo,
-            config=EventAutomationDriver.Config(
-                zoomConfig=zoomConfig,
-                anConfig=anConfig,
-                gCalConfig=gCalConfig,
-                ignoreResolveableConflicts=ignoreResolveableConflicts,
-                onlyCheckConflicts=True
-            )
-        )
-        if result.type == EventAutomationDriver.Result.ResultType.NO_CONFLICTS:
+        if eventInfo.eventHost == EventAutomationDriver.EventHosts.AN:
+            if anConfig is None:
+                logger.error("PublishDelegatedEvent: Attempted to check conflicts for AN hosted event without AN config")
+                return render(request, "tools/new-delegated-event/error.html", {"errorStr": "Failed to request delegated event becuase Action Network event hosting is not configured in Echo."})
+            if not isinstance(eventInfo, EventAutomationDriver.ANEventInfo):
+                logger.error("PublishDelegateEvent: Attempting to check AN event for conflicts with non-AN event info. %s", eventInfo)
+                return render(request, "tools/new-delegated-event/error.html", {"errorStr": f"Attempted to request Action Network event with non-Action Network info: {eventInfo}"})
+            config = EventAutomationDriver.ANConfig(zoomConfig=zoomConfig, gCalConfig=gCalConfig, ignoreResolveableConflicts=ignoreResolveableConflicts, onlyCheckConflicts=True, anConfig=anConfig)
+            result = EventAutomationDriver.publishEventAN(eventInfo=eventInfo, config=config)
+        elif eventInfo.eventHost == EventAutomationDriver.EventHosts.ST:
+            if stConfig is None:
+                logger.error("PublishDelegatedEvent: Attempted to check conflicts for ST hosted event without ST config")
+                return render(request, "tools/new-delegated-event/error.html", {"errorStr": "Failed to request delegated event becuase SolidarityTech event hosting is not configured in Echo."})
+            if not isinstance(eventInfo, EventAutomationDriver.STEventInfo):
+                logger.error("PublishDelegateEvent: Attempting to check ST event for conflicts with non-ST event info. %s", eventInfo)
+                return render(request, "tools/new-delegated-event/error.html", {"errorStr": f"Attempted to request SolidarityTech event with non-SolidarityTech info: {eventInfo}"})
+            config = EventAutomationDriver.STConfig(zoomConfig=zoomConfig, gCalConfig=gCalConfig, ignoreResolveableConflicts=ignoreResolveableConflicts, onlyCheckConflicts=True, stConfig=stConfig)
+            result = EventAutomationDriver.publishEventST(eventInfo=eventInfo, config=config)
+        else:
+            logger.error("PublishDelegatedEvent: Unknown host for event %s", str(eventInfo.eventHost))
+            return render(request, "tools/new-delegated-event/error.html",
+                                     {"errorStr": f"Unkown backend host for event {eventInfo.eventHost}"})
+
+        if result.type == EventAutomationDriver.EventPublishResult.ResultType.NO_CONFLICTS:
             logger.info("PublishDelegatedEvent: Event Request has no conflicts. Creating request for %s", eventInfo.title)
             # Convert event start and end dates to utc
-            utcStart = eventInfo.start.utc()
-            utcEnd = eventInfo.end.utc()
             utcNow = datetime.datetime.now(datetime.UTC)
-            e = DelegatedEvents.objects.create(title = eventInfo.title,
-                                               start = utcStart,
-                                               end = utcEnd,
-                                               timezone = form.cleaned_data[NewEventForm.Keys.TIMEZONE],
-                                               locationName = eventInfo.locationName,
-                                               streetAddress = eventInfo.streetAddress,
-                                               city = eventInfo.city,
-                                               state = eventInfo.state,
-                                               zip = eventInfo.zip,
-                                               country = eventInfo.country,
-                                               description = eventInfo.description,
-                                               instructions = eventInfo.instructions,
-                                               dateCreated = utcNow,
-                                               creator = request.user,
-                                               owner = owner,
-                                               zoomRequired = eventInfo.zoomRequired,
-                                               status = DelegatedEvents.Status.REQUESTED)
+            info = models.EventInfo.objects.createAndSaveFromEventInfoObject(eventInfo=eventInfo)
+            e = models.DelegatedEvents.objects.create(
+                eventInfo=info,
+                dateCreated = utcNow,
+                creator = request.user,
+                owner = owner,
+                status = models.DelegatedEvents.Status.REQUESTED
+            )
             e.save()
             # Email authorizers that a new event has been requested
             try:
                 # TODO: potentially replace with Django built in mail module
                 messageText = f"""
                 A new event request has been created for {owner.name}, of which you are an authorized approver.
-                Please visit {request.build_absolute_uri(reverse("approve-delegated-event", kwargs={ "id" :e.id}))} to either approve or reject the event.
+                Please visit {request.build_absolute_uri(reverse("approve-delegated-event", kwargs={ "id" :e.pk}))} to either approve or reject the event.
                 """
                 for approver in owner.authorizers.all():
                     EmailApi.sendEmailFromWebsiteAccount(
@@ -265,7 +242,7 @@ def new_delegated_event(request):
                 logger.exception(err)
             return render(request, "tools/new-delegated-event/created.html", {"owner": owner.name})
 
-        elif result.type == EventAutomationDriver.Result.ResultType.UNRESOLVEABLE_CONFLICT:
+        elif result.type == EventAutomationDriver.EventPublishResult.ResultType.UNRESOLVEABLE_CONFLICT:
             # Let the user know about the unresolveable conflict
             logger.info(
                 "PublishDelegatedEvent: Event Request Creation Failed with Unresolveable Conflict %s",
@@ -277,7 +254,7 @@ def new_delegated_event(request):
                 "tools/new-delegated-event/unresolveable.html",
                 dataclasses.asdict(result),
             )
-        elif result.type == EventAutomationDriver.Result.ResultType.CONFLICT:
+        elif result.type == EventAutomationDriver.EventPublishResult.ResultType.CONFLICT:
             # Let the user know about the conflict and ask if they want to ignore it
             logger.info(
                 "PublishDelegatedEvent: Event Request Failed with Unresolveable Conflict %s",
@@ -304,24 +281,24 @@ def new_delegated_event(request):
         return render(request, "tools/new-delegated-event/new.html", {"form": form})
     
 @login_required
-@permission_required(APPROVE_DELEGATED_EVENT)
-def approve_delegated_event(request, id):
+@permission_required(permissions.APPROVE_DELEGATED_EVENT)
+def approve_delegated_event(request, eventId):
     # Check if the delegated event exists
     event = None
     try:
-        event = DelegatedEvents.objects.get(id=id)
+        event = models.DelegatedEvents.objects.get(id=eventId)
     except Exception as err:
-        logger.exception("ApproveDelegatedEvent: Could not retrieve delegated event request %s due to unexpected error %s", id, err)
+        logger.exception("ApproveDelegatedEvent: Could not retrieve delegated event request %s due to unexpected error %s", eventId, err)
         return render(request, "tools/approve-delegated-event/error.html", {"errorStr" : str(err)})
     
     # Check if the event had already been approved/denied, if so redirect to the page that views a delegated event
-    if event.status != DelegatedEvents.Status.REQUESTED:
-        logger.info("ApproveDelegatedEvent: Event %s is already approved or denied, redirecting to detail view", str(id))
-        return redirect("delegated-event-detail", pk=id)
+    if event.status != models.DelegatedEvents.Status.REQUESTED:
+        logger.info("ApproveDelegatedEvent: Event %s is already approved or denied, redirecting to detail view", str(eventId))
+        return redirect("delegated-event-detail", pk=eventId)
     
     # Check if the current user is allowed to approve
     if request.user not in event.owner.authorizers.all():
-        logger.error("ApproveDelegatedEvent: User %s does not have authorization to approve event %s for owner %s", request.user.email, str(event.id), event.owner.name)
+        logger.error("ApproveDelegatedEvent: User %s does not have authorization to approve event %s for owner %s", request.user.email, str(event.pk), event.owner.name)
         return render(request, "tools/approve-delegated-event/unauthorized.html", {"owner" : event.owner.name})
 
     if request.method == "POST":
@@ -332,10 +309,10 @@ def approve_delegated_event(request, id):
             return render(request, "tools/approve-delegated-event/error.html", {"errorStr": "The form could not be validated, please go back and try again."})
         formData = form.cleaned_data
         if formData[ApproveDelegatedEventForm.Keys.APPROVE] == "YES":
-            logger.info("ApprovedDelegatedEvent: Authorizer %s approved the event %d", request.user.getUserNameString(), id)
-            eventInfo = event.getEventInfo()
+            logger.info("ApprovedDelegatedEvent: Authorizer %s approved the event %d", request.user.getUserNameString(), eventId)
+            eventInfo = event.eventInfo.getEventInfoObject()
             if not eventInfo:
-                logger.error("ApprovedDelegateEvent: EventInfo for %d could not be created", id)
+                logger.error("ApprovedDelegateEvent: EventInfo for %d could not be created", eventId)
                 return render(request, "tools/approve-delegated-event/unknown.html", {"errorStr": "Could not create the event info for creation."}) 
             # The publish runs in the Huey worker, same as new_event. The
             # request row only flips to APPROVED when the worker actually
@@ -343,22 +320,24 @@ def approve_delegated_event(request, id):
             # leaves the request reviewable. The approve flow always forces
             # ignoreResolveableConflicts - the requester's dry run already
             # surfaced gCal conflicts at request time.
-            logger.info("ApprovedDelegateEvent: Enqueueing publish job for event %d", id)
-            payload = _buildEventPayload(eventInfo, ignoreResolveableConflicts=True)
-            payload["reason"] = formData[ApproveDelegatedEventForm.Keys.REASON]
-            payload["approverId"] = request.user.id
-            job = PublishJob.objects.create(
-                kind=PublishJob.Kind.DELEGATED,
-                payload=payload,
+            logger.info("ApprovedDelegateEvent: Enqueueing publish job for event %d", eventId)
+            event.reason = formData[ApproveDelegatedEventForm.Keys.REASON]
+            event.approver = request.user
+            event.dateReviewed = datetime.datetime.now(datetime.UTC)
+            event.save()
+            job = models.PublishJob.objects.create(
+                kind=models.PublishJob.Kind.DELEGATED,
                 creator=request.user,
                 owner=event.owner,
                 delegatedEvent=event,
+                eventInfo=eventInfo.eventInfo,
+                ignoreResolveableConflicts=True
             )
-            publishEventJob(job.id)
-            return redirect("publish-status", jobId=job.id)
+            publishEventJob(job.pk)
+            return redirect("publish-status", jobId=job.pk)
         else:
-            logger.info("ApprovedDelegatedEvent: Authorizer %s denied the event %d", request.user.getUserNameString(), id)
-            event.status = DelegatedEvents.Status.DENIED
+            logger.info("ApprovedDelegatedEvent: Authorizer %s denied the event %d", request.user.getUserNameString(), eventId)
+            event.status = models.DelegatedEvents.Status.DENIED
             event.approver = request.user
             event.dateReviewed = datetime.datetime.now(datetime.UTC)
             event.reason = formData[ApproveDelegatedEventForm.Keys.REASON]
@@ -366,11 +345,11 @@ def approve_delegated_event(request, id):
              # Send email
             try:
                 # TODO: potentially replace with Django built in mail module
-                messageText = f""" Your event {event.title} was denied by {request.user.getUserNameString()}.
+                messageText = f""" Your event {event.eventInfo.title} was denied by {request.user.getUserNameString()}.
                 Reason: {formData[ApproveDelegatedEventForm.Keys.REASON]}"""
                 EmailApi.sendEmailFromWebsiteAccount(
                     toAddress=event.creator.email,
-                    subject=f"{event.title} was denied",
+                    subject=f"{event.eventInfo.title} was denied",
                     messageText=messageText,
                 )
             except Exception as err:
@@ -378,10 +357,10 @@ def approve_delegated_event(request, id):
                     "ApprovedDelegateEvent: Failed to send confrimation email due to exception"
                 )
                 logger.exception(err)
-            return redirect("delegated-event-detail", pk=id)
+            return redirect("delegated-event-detail", pk=eventId)
     else:
         form = ApproveDelegatedEventForm()
-        return render(request, "tools/approve-delegated-event/approve.html", {"form": form, "object":DelegatedEvents.objects.get(id=id)})
+        return render(request, "tools/approve-delegated-event/approve.html", {"form": form, "object":models.DelegatedEvents.objects.get(id=eventId)})
 
 # MARK: Publish Status
 
@@ -396,32 +375,32 @@ def publish_status(request, jobId):
     """One URL for the whole publish: the spinner while the job is queued or
     running, then (on reload, triggered by the poll script) the SAME existing
     result template the inline flow used to render, fed from the job row."""
-    job = get_object_or_404(PublishJob, id=jobId)
+    job = get_object_or_404(models.PublishJob, id=jobId)
     if not _canViewJob(request.user, job):
         return HttpResponseForbidden("You do not have access to this publish job.")
     if not job.isTerminal():
         return render(request, "tools/publish-status/status.html", {"job": job})
-    if job.status == PublishJob.Status.PUBLISHED:
-        if job.kind == PublishJob.Kind.DELEGATED:
+    if job.status == models.PublishJob.Status.PUBLISHED:
+        if job.kind == models.PublishJob.Kind.DELEGATED:
             # Land where the inline approve flow always landed.
             return redirect("delegated-event-detail", pk=job.delegatedEvent_id)
         return render(request, "tools/new-event/published.html", job.getResultContext())
-    if job.status == PublishJob.Status.CONFLICT:
-        if job.kind == PublishJob.Kind.DELEGATED:
+    if job.status == models.PublishJob.Status.CONFLICT:
+        if job.kind == models.PublishJob.Kind.DELEGATED:
             # Unreachable: the approve flow forces ignoreResolveableConflicts,
             # so the driver never returns CONFLICT for it. Defensive render.
             return render(request, "tools/approve-delegated-event/unresolveable.html", job.getResultContext())
         context = job.getResultContext()
         context["job"] = job  # resolveable.html links the publish-anyway form to this job
         return render(request, "tools/new-event/resolveable.html", context)
-    if job.status == PublishJob.Status.UNRESOLVEABLE:
+    if job.status == models.PublishJob.Status.UNRESOLVEABLE:
         template = ("tools/approve-delegated-event/unresolveable.html"
-                    if job.kind == PublishJob.Kind.DELEGATED
+                    if job.kind == models.PublishJob.Kind.DELEGATED
                     else "tools/new-event/unresolveable.html")
         return render(request, template, job.getResultContext())
     # FAILED
     template = ("tools/approve-delegated-event/unknown.html"
-                if job.kind == PublishJob.Kind.DELEGATED
+                if job.kind == models.PublishJob.Kind.DELEGATED
                 else "tools/new-event/unknown.html")
     return render(request, template, job.getResultContext())
 
@@ -432,7 +411,7 @@ def publish_status_json(request, jobId):
     (status / statusLabel / isTerminal / createdAtIso) is the documented
     contract for job-status polling - future polled jobs (e.g. vote
     validation) should reuse the shape, not this code."""
-    job = get_object_or_404(PublishJob, id=jobId)
+    job = get_object_or_404(models.PublishJob, id=jobId)
     if not _canViewJob(request.user, job):
         return HttpResponseForbidden("You do not have access to this publish job.")
     return JsonResponse({
@@ -450,12 +429,12 @@ def _findRecentSiblingJob(job):
     10 minutes, that is pending, running, or already published. FAILED
     siblings don't count - a legitimate retry after a failure must work."""
     blockingStatuses = (
-        PublishJob.Status.PENDING,
-        PublishJob.Status.RUNNING,
-        PublishJob.Status.PUBLISHED,
+        models.PublishJob.Status.PENDING,
+        models.PublishJob.Status.RUNNING,
+        models.PublishJob.Status.PUBLISHED,
     )
     windowStart = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=10)
-    recentJobs = (PublishJob.objects
+    recentJobs = (models.PublishJob.objects
                   .filter(creator=job.creator, createdAt__gte=windowStart)
                   .exclude(id=job.id))
     # Python-side payload matching on purpose: JSONField path lookups are
@@ -463,9 +442,8 @@ def _findRecentSiblingJob(job):
     for sibling in recentJobs:
         if sibling.status not in blockingStatuses:
             continue
-        siblingPayload = sibling.payload or {}
-        if (siblingPayload.get("title") == job.payload.get("title")
-                and siblingPayload.get("startIso") == job.payload.get("startIso")):
+        if (sibling.eventInfo.title == job.eventInfo.title
+                and sibling.eventInfo.getStart() == job.eventInfo.getStart()):
             return sibling
     return None
 
@@ -476,10 +454,10 @@ def publish_anyway(request, jobId):
     """Force-publish past a resolveable (gCal) conflict: clone the CONFLICT
     job with ignoreResolveableConflicts on and enqueue the clone. Direct
     publishes only - the approve flow already forces the flag."""
-    job = get_object_or_404(PublishJob, id=jobId)
+    job = get_object_or_404(models.PublishJob, id=jobId)
     if not _canViewJob(request.user, job):
         return HttpResponseForbidden("You do not have access to this publish job.")
-    if job.kind != PublishJob.Kind.DIRECT or job.status != PublishJob.Status.CONFLICT:
+    if job.kind != models.PublishJob.Kind.DIRECT or job.status != models.PublishJob.Status.CONFLICT:
         return HttpResponseBadRequest(
             "Only a direct publish stopped by a calendar conflict can be published anyway."
         )
@@ -487,14 +465,15 @@ def publish_anyway(request, jobId):
     if sibling is not None:
         # A same-event job is already in flight (or just published) - don't
         # start another; show the user the one that exists.
-        logger.info("PublishAnyway: Rejected duplicate publish of job %s, sibling job %s exists", job.id, sibling.id)
-        return redirect("publish-status", jobId=sibling.id)
-    newJob = PublishJob.objects.create(
+        logger.info("PublishAnyway: Rejected duplicate publish of job %s, sibling job %s exists", job.pk, sibling.pk)
+        return redirect("publish-status", jobId=sibling.pk)
+    newJob = models.PublishJob.objects.create(
         kind=job.kind,
-        payload={**job.payload, "ignoreResolveableConflicts": True},
+        eventInfo=job.eventInfo,
+        ignoreResolveableConflicts=True,
         creator=job.creator,
         owner=job.owner,
     )
-    publishEventJob(newJob.id)
-    logger.info("PublishAnyway: Cloned conflict job %s into job %s with ignoreResolveableConflicts on", job.id, newJob.id)
-    return redirect("publish-status", jobId=newJob.id)
+    publishEventJob(newJob.pk)
+    logger.info("PublishAnyway: Cloned conflict job %s into job %s with ignoreResolveableConflicts on", job.pk, newJob.pk)
+    return redirect("publish-status", jobId=newJob.pk)

@@ -28,12 +28,19 @@ class Keys:
     # All are Optional, if not present square APIs will return 404
     SQUARE_CLIENT_ID = "SquareClientId"
     SQUARE_CLIENT_SECRET = "SquareClientSecret"
+    # Solidarity Tech Integration
+    ST_TOKEN = "SolidarityTechAPIToken"
+    ST_SCOPE_ID ="SolidarityTechScopeID"
 
 # Keys that are not required at import. The accessors below return None when an
 # optional key is missing; callers must handle the unconfigured case.
 OPTIONAL_KEYS = frozenset({
     Keys.OUTLINE_BASE_URL,
     Keys.OUTLINE_READ_API_TOKEN,
+    Keys.ST_TOKEN,
+    Keys.ST_SCOPE_ID,
+    Keys.AN_USERNAME,
+    Keys.AN_PASSWORD
 })
 
 def _readSecretsFromFile():
@@ -111,3 +118,9 @@ def SquareClientId():
 def SquareClientSecret():
     # Optional — None when not configured (see OPTIONAL_KEYS).
     return secretObject.get(Keys.SQUARE_CLIENT_SECRET)
+
+def SolidarityTechAPIToken():
+    return secretObject.get(Keys.ST_TOKEN)
+
+def SolidarityTechScopeId():
+    return secretObject.get(Keys.ST_SCOPE_ID)

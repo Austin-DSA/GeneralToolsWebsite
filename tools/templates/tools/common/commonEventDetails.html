@@ -1,18 +1,21 @@
 <dl class="detail-grid">
-  <dt>Title</dt><dd>{{ object.title }}</dd>
-  <dt>Start</dt><dd>{{ object.getStartLocalizedStr }}</dd>
-  <dt>End</dt><dd>{{ object.getEndLocalizedStr }}</dd>
+  <dt>Title</dt><dd>{{ object.eventInfo.title }}</dd>
+  <dt>Event Type:</dt><dd>{{ object.eventInfo.getEventTypeStr }}</dd>
+  <dt>Event Host:</dt><dd>{{ object.eventInfo.getEventHostStr }}</dd>
+  <dt>Start</dt><dd>{{ object.eventInfo.getStartLocalizedStr }}</dd>
+  <dt>End</dt><dd>{{ object.eventInfo.getEndLocalizedStr }}</dd>
   <dt>Creator</dt><dd>{{ object.getCreatorName }}</dd>
   <dt>Owner</dt><dd>{{ object.getOwnerName }}</dd>
   <dt>Approver</dt><dd>{{ object.getApproverName }}</dd>
   <dt>Date Created</dt><dd>{{ object.dateCreated|date }}</dd>
   <dt>Reason</dt><dd>{{ object.reason }}</dd>
-  <dt>Location Name</dt><dd>{{ object.locationName }}</dd>
-  <dt>Street Address</dt><dd>{{ object.streetAddress }}</dd>
-  <dt>City</dt><dd>{{ object.city }}</dd>
-  <dt>State</dt><dd>{{ object.state }}</dd>
-  <dt>Zip</dt><dd>{{ object.zip }}</dd>
-  <dt>Country</dt><dd>{{ object.country }}</dd>
-  <dt>Description</dt><dd>{{ object.description }}</dd>
-  <dt>Instructions</dt><dd>{{ object.instructions }}</dd>
+  <dt>Location Name</dt><dd>{{ object.eventInfo.locationName }}</dd>
+  <dt>Street Address</dt><dd>{{ object.eventInfo.streetAddress }}</dd>
+  <dt>City</dt><dd>{{ object.eventInfo.city }}</dd>
+  <dt>State</dt><dd>{{ object.eventInfo.state }}</dd>
+  <dt>Zip</dt><dd>{{ object.eventInfo.zip }}</dd>
+  <dt>Country</dt><dd>{{ object.eventInfo.country }}</dd>
+  <dt>Description</dt><dd>{{ object.eventInfo.description }}</dd>
+  <dt>Instructions</dt><dd>{{ object.eventInfo.instructions }}</dd>
+  <dt>Image Link</dt><dd>{{ object.eventInfo.imageURL}}</dd>
 </dl>

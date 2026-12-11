@@ -12,7 +12,7 @@ from django.urls import get_resolver, resolve, reverse
 
 import tools.urls
 from tools import navigation
-from tools.models import DelegatedEvents, EventOwners, LinkTree, PostedEvents
+from tools.models import DelegatedEvents, EventOwners, LinkTree, PostedEvents, EventInfo
 from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
 
 # Routes that are reachable logged-out (or are the home/landing routes) and so
@@ -190,22 +190,28 @@ class BreadcrumbTests(LoginClientMixin, TestCase):
 
 def _makePostedEvent(title) -> PostedEvents:
     eventMoment = datetime.datetime(2030, 1, 1, 18, 0, tzinfo=datetime.UTC)
-    return PostedEvents.objects.create(
+    eventInfo = EventInfo.objects.create(
         title=title, start=eventMoment, end=eventMoment, timezone="America/Chicago",
         locationName="", streetAddress="", city="", state="", zip="", country="",
-        description="", instructions="",
+        description="", instructions=""
+    )
+    return PostedEvents.objects.create(
+        eventInfo=eventInfo,
         dateCreated=eventMoment, datePublished=eventMoment,
-        anManageLink="", anShareLink="", gCalLink="", zoomLink="", zoomAccount="",
+        manageLink="", shareLink="", gCalLink="", zoomLink="", zoomAccount="",
         reason="",
     )
 
 
 def _makeDelegatedEvent(title) -> DelegatedEvents:
     eventMoment = datetime.datetime(2030, 1, 1, 18, 0, tzinfo=datetime.UTC)
+    eventInfo = EventInfo.objects.create(
+            title=title, start=eventMoment, end=eventMoment, timezone="America/Chicago",
+            locationName="", streetAddress="", city="", state="", zip="", country="",
+            description="", instructions=""
+        )
     return DelegatedEvents.objects.create(
-        title=title, start=eventMoment, end=eventMoment, timezone="America/Chicago",
-        locationName="", streetAddress="", city="", state="", zip="", country="",
-        description="", instructions="",
+        eventInfo=eventInfo,
         dateCreated=eventMoment,
         status=DelegatedEvents.Status.REQUESTED, reason="",
     )

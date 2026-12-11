@@ -15,7 +15,6 @@ import logging
 import time
 import traceback
 
-import pytz
 from django.core.management import call_command
 from huey import crontab
 from huey.contrib.djhuey import db_periodic_task, db_task
@@ -25,14 +24,15 @@ import settings
 # Import is needed to load the huey task
 import tools.merch.squareOAuth # pylint: disable=unused-import
 
-from .EmailApi import EmailApi
-from .EventAutomation import EventAutomationDriver
-from .SecretManager import SecretManager
-from .models import DelegatedEvents, PostedEvents, PublishJob, User
-from .timezones import DateTimeWithAcceptedTimeZone
+from tools.EmailApi import EmailApi
+from tools.EventAutomation import EventAutomationDriver
+from tools.SecretManager import SecretManager
+from tools.models import DelegatedEvents, PostedEvents, PublishJob
 
 logger = logging.getLogger(__name__)
 
+class TaskException(Exception):
+    pass
 
 # Crontab times use the consumer's clock, which is UTC in the containers
 # (never give a container a TZ - it silently shifts published event times).
@@ -51,7 +51,7 @@ def syncLinkTreeWiki():
     try:
         call_command("sync_link_tree_wiki", quiet=True)
     except SystemExit as e:
-        if e.code:
+        if e.code is not None and e.code != 0:
             logger.error(
                 "sync_link_tree_wiki reported errors (exit code %s)", e.code
             )
@@ -64,34 +64,6 @@ def syncLinkTreeWiki():
 # PublishJob row carrying the serialized EventInfo, enqueue publishEventJob,
 # and redirect to a polling status page. The job row is the only source of
 # truth for the run (HUEY["results"] is False).
-
-
-def _rehydrateEventInfo(payload: dict) -> EventAutomationDriver.EventInfo:
-    """Rebuild the EventInfo serialized by eventViews._buildEventPayload.
-
-    startIso/endIso are the literal LOCAL WALL time (naive ISO) and "timezone"
-    is the accepted IANA zone name."""
-    startDt = DateTimeWithAcceptedTimeZone.fromWallIso(
-        payload["startIso"], payload["timezone"]
-    )
-    endDt = DateTimeWithAcceptedTimeZone.fromWallIso(
-        payload["endIso"], payload["timezone"]
-    )
-    return EventAutomationDriver.EventInfo(
-        title=payload["title"],
-        eventType=payload["eventType"],
-        start=startDt,
-        end=endDt,
-        locationName=payload["locationName"],
-        streetAddress=payload["streetAddress"],
-        city=payload["city"],
-        state=payload["state"],
-        zip=payload["zip"],
-        description=payload["description"],
-        instructions=payload["instructions"],
-        country=payload["country"],
-        zoomRequired=payload["zoomRequired"],
-    )
 
 
 def _serializeConflicts(conflicts : list[EventAutomationDriver.Conflict]) -> list:
@@ -117,7 +89,7 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
     e = PostedEvents.objects.create(title = eventInfo.title,
                                     start = utcStart,
                                     end = utcEnd,
-                                    timezone = job.payload["timezone"],
+                                    timezone = eventInfo.timezone,
                                     locationName = eventInfo.locationName,
                                     streetAddress = eventInfo.streetAddress,
                                     city = eventInfo.city,
@@ -128,8 +100,8 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
                                     instructions = eventInfo.instructions,
                                     dateCreated = utcNow,
                                     datePublished = utcNow,
-                                    anManageLink = result.anManageLink if result.anManageLink is not None else "",
-                                    anShareLink = result.anShareLink if result.anShareLink is not None else "",
+                                    manageLink = result.manageLink if result.manageLink is not None else "",
+                                    shareLink = result.shareLink if result.shareLink is not None else "",
                                     gCalLink = result.gCalLink if result.gCalLink is not None else "",
                                     zoomLink = result.zoomLink if result.zoomLink is not None else "",
                                     zoomAccount = result.zoomAccount if result.zoomAccount is not None else "",
@@ -144,8 +116,8 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
     try:
         messageText = f""" Your event {eventInfo.title} was published successfully. Here are the links.
         Zoom Link ({result.zoomAccount}): {result.zoomLink}
-        AN Share Link: {result.anShareLink}
-        AN Manage Link: {result.anManageLink}
+        AN Share Link: {result.shareLink}
+        AN Manage Link: {result.manageLink}
         Google Calendar Link: {result.gCalLink}"""
         EmailApi.sendEmailFromWebsiteAccount(
             toAddress=job.creator.email,
@@ -164,13 +136,8 @@ def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
     APPROVED BEFORE creating the PostedEvents row (today's ordering - keep it),
     then email the approver and the requester."""
     event = job.delegatedEvent
-    approver = User.objects.get(id=job.payload["approverId"])
-    reason = job.payload["reason"]
     utcNow = datetime.datetime.now(datetime.UTC)
     event.status = DelegatedEvents.Status.APPROVED
-    event.approver = approver
-    event.dateReviewed = utcNow
-    event.reason = reason
     event.save()
     e = PostedEvents.objects.create(title = eventInfo.title,
                                     start = event.start,
@@ -186,27 +153,27 @@ def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
                                     instructions = event.instructions,
                                     dateCreated = utcNow,
                                     datePublished = utcNow,
-                                    anManageLink = result.anManageLink if result.anManageLink is not None else "",
-                                    anShareLink = result.anShareLink if result.anShareLink is not None else "",
+                                    manageLink = result.manageLink if result.manageLink is not None else "",
+                                    shareLink = result.shareLink if result.shareLink is not None else "",
                                     gCalLink = result.gCalLink if result.gCalLink is not None else "",
                                     zoomLink = result.zoomLink if result.zoomLink is not None else "",
                                     zoomAccount = result.zoomAccount if result.zoomAccount is not None else "",
                                     zoomRequired = eventInfo.zoomRequired,
                                     creator = event.creator,
-                                    authorizer = approver,
+                                    authorizer = event.approver,
                                     owner = event.owner,
-                                    reason = reason)
+                                    reason = event.reason)
     job.postedEvent = e
 
     # Send email
     try:
-        messageText = f""" Your event {eventInfo.title} was approved by {approver.getUserNameString()} published successfully. Here are the links.
+        messageText = f""" Your event {eventInfo.title} was approved by {event.approver.getUserNameString()} published successfully. Here are the links.
         Zoom Link ({result.zoomAccount}): {result.zoomLink}
-        AN Share Link: {result.anShareLink}
-        AN Manage Link: {result.anManageLink}
+        AN Share Link: {result.shareLink}
+        AN Manage Link: {result.manageLink}
         Google Calendar Link: {result.gCalLink}"""
         EmailApi.sendEmailFromWebsiteAccount(
-            toAddress=approver.email,
+            toAddress=event.approver.email,
             subject=f"Published {eventInfo.title} event succesfully",
             messageText=messageText,
         )
@@ -239,15 +206,13 @@ def publishEventJob(jobId):
     job.startedAt = datetime.datetime.now(datetime.UTC)
     job.save()
     try:
-        payload = job.payload
-        # Refuse a schema we don't understand - failing loudly here beats
-        # publishing garbage from a payload written by different code.
-        if payload.get("payloadVersion") != PublishJob.PAYLOAD_VERSION:
-            raise Exception(
-                f"PublishEventJob: Unsupported payload version {payload.get('payloadVersion')!r} "
-                f"(expected {PublishJob.PAYLOAD_VERSION})"
-            )
-        eventInfo = _rehydrateEventInfo(payload)
+        if job.eventInfo is None:
+            logger.error("PublishEventJob: EventInfo record doesn't exist on job %s", jobId)
+            raise TaskException(f"EventInfo record doesn't exist on job {jobId}")
+        eventInfo : EventAutomationDriver.EventInfo | None = job.eventInfo.getEventInfoObject()
+        if eventInfo is None:
+            logger.error("PublishEventJob: Could not get event info object from event info record %s", job.eventInfo)
+            raise TaskException(f"Could not get event info object from event info record {job.eventInfo}")
 
         if settings.DEMO_MODE:
             # The demo box has stubbed Zoom / Action Network / Google credentials
@@ -261,38 +226,69 @@ def publishEventJob(jobId):
             # box - stubbing both is strictly better for the demo.
             logger.info("PublishEventJob: DEMO_MODE is on, returning a stubbed result without publishing")
             time.sleep(2)
-            result = EventAutomationDriver.Result(
-                type=EventAutomationDriver.Result.ResultType.PUBLISHED,
-                zoomAccount="events@austindsa.org (demo)" if eventInfo.zoomRequired else "",
-                zoomLink="https://us02web.zoom.us/j/0000000000" if eventInfo.zoomRequired else "",
-                anManageLink="https://actionnetwork.org/events/demo-event/manage",
-                anShareLink="https://actionnetwork.org/events/demo-event",
-                gCalLink="https://calendar.google.com/calendar/u/0/r/eventedit",
-            )
+            if eventInfo.eventHost == EventAutomationDriver.EventHosts.AN:
+                result = EventAutomationDriver.ANEventPublishResult(
+                    type=EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED,
+                    zoomAccount="events@austindsa.org (demo)" if eventInfo.zoomRequired else "",
+                    zoomLink="https://us02web.zoom.us/j/0000000000" if eventInfo.zoomRequired else "",
+                    manageLink="https://actionnetwork.org/events/demo-event/manage",
+                    shareLink="https://actionnetwork.org/events/demo-event",
+                    gCalLink="https://calendar.google.com/calendar/u/0/r/eventedit",
+                )
+            elif eventInfo.eventHost == EventAutomationDriver.EventHosts.ST:
+                result = EventAutomationDriver.STEventPublishResult(
+                    type=EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED,
+                    zoomAccount="events@austindsa.org (demo)" if eventInfo.zoomRequired else "",
+                    zoomLink="https://us02web.zoom.us/j/0000000000" if eventInfo.zoomRequired else "",
+                    manageLink="https://actionnetwork.org/events/demo-event/manage",
+                    shareLink="https://actionnetwork.org/events/demo-event",
+                    gCalLink="https://calendar.google.com/calendar/u/0/r/eventedit",
+                    eventId=100,
+                    eventPageId=100
+                )
+            else:
+                logger.error("PublishEventJob: Unxpected host type %s", eventInfo.eventHost)
+                raise TaskException(f"Unexpected host type {eventInfo.eventHost}")
         else:
             logger.info("PublishEventJob: Attempting to publish event for job %s", jobId)
-            result = EventAutomationDriver.publishEvent(
-                eventInfo=eventInfo,
-                config=EventAutomationDriver.Config(
-                    zoomConfig=SecretManager.getZoomConfig(),
-                    anConfig=SecretManager.getANAutomatorConfig(),
-                    gCalConfig=SecretManager.getGCalConfig(),
-                    ignoreResolveableConflicts=payload["ignoreResolveableConflicts"],
-                ),
-            )
+            if isinstance(eventInfo, EventAutomationDriver.ANEventInfo):
+                result = EventAutomationDriver.publishEventAN(
+                    eventInfo=eventInfo,
+                    config=EventAutomationDriver.ANConfig(
+                        zoomConfig=SecretManager.getZoomConfig(),
+                        anConfig=SecretManager.getANAutomatorConfig(),
+                        gCalConfig=SecretManager.getGCalConfig(),
+                        ignoreResolveableConflicts=job.ignoreResolveableConflicts,
+                        onlyCheckConflicts=False
+                    ),
+                )
+            elif isinstance(eventInfo, EventAutomationDriver.STEventInfo):
+                result = EventAutomationDriver.publishEventST(
+                    eventInfo=eventInfo,
+                    config=EventAutomationDriver.STConfig(
+                        zoomConfig=SecretManager.getZoomConfig(),
+                        stConfig=SecretManager.getSolidarityTechConfig(),
+                        gCalConfig=SecretManager.getGCalConfig(),
+                        ignoreResolveableConflicts=job.ignoreResolveableConflicts,
+                        onlyCheckConflicts=False
+                    ),
+                )
+            else:
+                logger.error("PublishEventJob: Unxpected host type %s", eventInfo.eventHost)
+                raise TaskException(f"Unexpected host type {eventInfo.eventHost}")
 
-        if result.type == EventAutomationDriver.Result.ResultType.PUBLISHED:
+        if result.type == EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED:
             logger.info("PublishEventJob: Event published successfully with result %s", str(result))
             if job.kind == PublishJob.Kind.DELEGATED:
                 _finishDelegatedPublish(job, eventInfo, result)
             else:
                 _finishDirectPublish(job, eventInfo, result)
             job.status = PublishJob.Status.PUBLISHED
-        elif result.type == EventAutomationDriver.Result.ResultType.UNRESOLVEABLE_CONFLICT:
+        elif result.type == EventAutomationDriver.EventPublishResult.ResultType.UNRESOLVEABLE_CONFLICT:
             logger.info("PublishEventJob: Publish failed with unresolveable conflicts %s", str(result))
             job.conflicts = _serializeConflicts(result.conflicts)
             job.status = PublishJob.Status.UNRESOLVEABLE
-        elif result.type == EventAutomationDriver.Result.ResultType.CONFLICT:
+        elif result.type == EventAutomationDriver.EventPublishResult.ResultType.CONFLICT:
             logger.info("PublishEventJob: Publish failed with resolveable conflicts %s", str(result))
             job.conflicts = _serializeConflicts(result.conflicts)
             job.status = PublishJob.Status.CONFLICT

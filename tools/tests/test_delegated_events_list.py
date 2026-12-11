@@ -11,7 +11,7 @@ import datetime
 from django.test import TestCase
 from django.urls import reverse
 
-from tools.models import DelegatedEvents, EventOwners
+from tools.models import DelegatedEvents, EventOwners, EventInfo
 from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
 
 EVENT_MOMENT = datetime.datetime(2030, 1, 1, 18, 0, tzinfo=datetime.UTC)
@@ -22,11 +22,14 @@ def _makeOwner(name="Test Committee") -> EventOwners:
 
 
 def _makeDelegatedEvent(owner, status=DelegatedEvents.Status.REQUESTED) -> DelegatedEvents:
-    return DelegatedEvents.objects.create(
+    eventInfo = EventInfo.objects.create(
         title="Delegated Test Event", start=EVENT_MOMENT, end=EVENT_MOMENT,
         timezone="America/Chicago",
         locationName="", streetAddress="", city="", state="", zip="", country="",
-        description="", instructions="",
+        description="", instructions=""
+    )
+    return DelegatedEvents.objects.create(
+        eventInfo=eventInfo,
         dateCreated=EVENT_MOMENT,
         owner=owner, status=status, reason="",
     )

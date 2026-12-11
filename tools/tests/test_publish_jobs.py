@@ -51,8 +51,8 @@ def makePostedEvent(**overrides):
         locationName="", streetAddress="", city="", state="", zip="", country="",
         description="", instructions="",
         dateCreated=eventMoment, datePublished=eventMoment,
-        anManageLink="https://an.example/manage",
-        anShareLink="https://an.example/share",
+        manageLink="https://an.example/manage",
+        shareLink="https://an.example/share",
         gCalLink="https://gcal.example/event",
         zoomLink="https://zoom.example/j/123",
         zoomAccount="events@austindsa.org",
@@ -162,8 +162,8 @@ class ResultContextTests(TestCase):
             payload={}, postedEvent=event,
         )
         self.assertEqual(job.getResultContext(), {
-            "anShareLink": "https://an.example/share",
-            "anManageLink": "https://an.example/manage",
+            "shareLink": "https://an.example/share",
+            "manageLink": "https://an.example/manage",
             "gCalLink": "https://gcal.example/event",
             "zoomLink": "https://zoom.example/j/123",
             "zoomAccount": "events@austindsa.org",
@@ -172,7 +172,7 @@ class ResultContextTests(TestCase):
     def test_published_context_survives_a_deleted_posted_event(self):
         # postedEvent is SET_NULL - the page should degrade, not crash.
         job = PublishJob(kind=PublishJob.Kind.DIRECT, status=PublishJob.Status.PUBLISHED, payload={})
-        self.assertEqual(job.getResultContext()["anShareLink"], "")
+        self.assertEqual(job.getResultContext()["shareLink"], "")
 
     def test_conflict_context_round_trips_the_localize_then_strip(self):
         # The serialized ISO strings must reconstruct exactly the naive,

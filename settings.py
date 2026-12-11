@@ -10,10 +10,10 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+from datetime import timedelta
 import sys
 from pathlib import Path
 import environ
-from datetime import timedelta
 
 
 # To add future settings you will want to update the dev-env.env file for debug builds and then update deployment script to include new ENV variables for production
@@ -200,9 +200,16 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
+    'formatters' : {
+        'regular' : {
+            'format' : '{asctime} [{levelname}] {name}: {message}',
+            'style' : '{'
+        }
+    },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
+            'formatter' : 'regular'
         },
     },
     'root': {

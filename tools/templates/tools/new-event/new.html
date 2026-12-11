@@ -1,38 +1,32 @@
 {% extends "base.html" %}
+{% load static %}
 {% block page_content %}
-<script>
+<script type="module">
+import { createFormFieldHiderChangeHandler } from "{% static 'js/utils.js' %}";
 window.addEventListener("load", () => {
     const locationFields = ["locationName", "address", "city", "state", "country", "zipcode"];
+    const stOnlyFields = ["imageUrl"];
+    const anOnlyFields = ["instructions"];
     // Timezone fields - Technically just one element for now but might as well be consistent and overhead of iterating a singleton is minimal, plus can add more if needed
     const fieldsToShowForPhysical = ["timezoneWarning"]
-    document.querySelector('[name="eventType"]').onchange = function()
-    {
-      // 1 == virtual: location fields don't apply
-      var newVal = document.querySelector('[name="eventType"]').value;
-      var display = (newVal == "1" || newVal == 1) ? "none" : "block";
-      for (const name of locationFields) {
-        const row = document.querySelector('[data-field="' + name + '"]');
-        if (row) { row.style.display = display; }
-      }
-      // 0 == In Person: AN Does Timezone based off physical location, show warning so user selects correct Timezone
-      var warningDisplay = (newVal == "0" || newVal == 0) ? "block" : "none";
-      for (const name of fieldsToShowForPhysical)
-      {
-        const row = document.querySelector('[data-field="' + name + '"]');
-        if (row) { row.style.display = warningDisplay; }
-      }
-    };
+    // 0 = In Person
+    // 2 = Hybrid
+    const onChangeEventType = createFormFieldHiderChangeHandler("eventType",[
+    [(v) => {return v=="0" || v==0}, [...fieldsToShowForPhysical, ...locationFields],
+    [(v) => {return v=="2" || v==2}, locationFields]
+    ]);
+    document.querySelector('[name="eventType"]').onchange = onChangeEventType;
+    onChangeEventType();
 
-    // The POST enqueues a background publish job and redirects to its status
-    // page (which owns the publishing copy). Still guard against a
-    // double-submit - two POSTs would mean two jobs.
-    const form = document.querySelector("form");
-    const submitButton = form.querySelector('[type="submit"]');
-    form.addEventListener("submit", () => {
-      submitButton.value = "Submitting...";
-      // Disable on the next tick so the button's value still posts with the form.
-      setTimeout(() => { submitButton.disabled = true; }, 0);
-    });
+    // 0 = AN
+    // 1 = ST
+    const onChangeEventHost = createFormFieldHiderChangeHandler("eventHost",[
+    [(v) => {return v=="0" || v==0},anOnlyFields],
+    [(v) => {return v=="1" || v==1}, stOnlyFields]
+    ]);
+
+    document.querySelector('[name="eventHost"]').onchange = onChangeEventHost;
+    onChangeEventHost();
   });
 </script>
 <div class="page-card max-w-2xl">

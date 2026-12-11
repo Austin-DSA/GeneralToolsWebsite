@@ -16,10 +16,11 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import render, redirect
 
+from tools.events.forms import CHAPTER_TIMEZONE
+from tools.forms import EventOwnerForm
 from . import permissions
 from . import utils
 from .EmailApi import EmailApi
-from .forms import CHAPTER_TIMEZONE, EventOwnerForm
 from .models import DelegatedEvents, EventOwners, User
 
 logger = logging.getLogger(__name__)
