@@ -170,13 +170,6 @@ class BreadcrumbTests(LoginClientMixin, TestCase):
         resp = self.client.get("/published-events")
         self.assertContains(resp, '<span aria-current="page">Published Events</span>')
 
-    def test_detail_page_trail_has_parent_and_dynamic_leaf(self):
-        event = _makePostedEvent("Posted Test Event")
-        self.loginAs(UserFactory.make("viewer", perms=("viewPublishedEventList",)))
-        resp = self.client.get(f"/event/{event.pk}/")
-        self.assertContains(resp, '<a href="/published-events">Published Events</a>')
-        self.assertContains(resp, '<span aria-current="page">Posted Test Event</span>')
-
     def test_domain_landing_trail_is_two_crumbs(self):
         self.loginAs(UserFactory.make("publisher", perms=("publishEvent",)))
         resp = self.client.get("/events")

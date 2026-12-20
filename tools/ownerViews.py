@@ -16,7 +16,7 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import render, redirect
 
-from tools.events.forms import CHAPTER_TIMEZONE
+from tools.timezones import CHAPTER_TIMEZONE
 from tools.forms import EventOwnerForm
 from . import permissions
 from . import utils
@@ -301,13 +301,13 @@ def cancel_stuck_delegated_event(request, ownerId, eventId):
     try:
         if event.creator is not None:
             messageText = (
-                f"Your event request for {event.title} was cancelled - the event owner "
+                f"Your event request for {event.eventInfo.title} was cancelled - the event owner "
                 f"{owner.name} could not approve it (expired or has no authorizers). "
                 "Please contact your chapter to arrange a new owner."
             )
             EmailApi.sendEmailFromWebsiteAccount(
                 toAddress=event.creator.email,
-                subject=f"{event.title} was cancelled",
+                subject=f"{event.eventInfo.title} was cancelled",
                 messageText=messageText,
             )
     except Exception as err:

@@ -82,7 +82,7 @@
     </tr>
     {% for event in ownerStuckRequests %}
     <tr class="row-attention">
-      <td class="md:whitespace-nowrap"><b>{{ event.title }}</b></td>
+      <td class="md:whitespace-nowrap"><b>{{ event.eventInfo.title }}</b></td>
       <td data-label="Requester">{{ event.creator.getDisplayName }}</td>
       <td data-label="Requested" class="md:whitespace-nowrap">{{ event.dateCreated|date:"M j, Y" }}</td>
       <td>

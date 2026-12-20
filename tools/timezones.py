@@ -25,6 +25,9 @@ import datetime
 import dataclasses
 import pytz
 
+# The chapter's timezone. Owner expirations are entered and displayed in this
+# zone (the DB stores UTC, per the localize-at-the-edges discipline).
+CHAPTER_TIMEZONE = "America/Chicago"
 
 def _requireAcceptedZone(zoneName: str) -> None:
     if zoneName not in pytz.all_timezones_set:

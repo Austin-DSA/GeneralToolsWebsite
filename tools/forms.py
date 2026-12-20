@@ -11,6 +11,8 @@ from django.core.exceptions import ValidationError
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
+from tools.timezones import CHAPTER_TIMEZONE
+
 from . import permissions
 from .models import User, EventOwners, AccessRequests, LinkTree, LinkTreeItem, QRCode
 

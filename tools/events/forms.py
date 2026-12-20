@@ -84,9 +84,6 @@ class EventHosts:
     HOSTS = [
         (val.value, val.toString()) for _, val in enumerate(EventAutomationDriver.EventHosts) 
     ]
-# The chapter's timezone. Owner expirations are entered and displayed in this
-# zone (the DB stores UTC, per the localize-at-the-edges discipline).
-CHAPTER_TIMEZONE = "America/Chicago"
 
 def _activeOwnerQueryset():
     """Owners that can actually receive events: active (permanent or unexpired)

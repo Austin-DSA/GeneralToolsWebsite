@@ -79,25 +79,12 @@ def _serializeConflicts(conflicts : list[EventAutomationDriver.Conflict]) -> lis
     return serialized
 
 
-def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
+def _finishDirectPublish(job: PublishJob, result) -> None:
     """Persist a successful DIRECT publish: the PostedEvents row and the
     confirmation email, mirroring what new_event used to do inline."""
     # Convert event start and end dates to utc
-    utcStart = eventInfo.start.utc()
-    utcEnd = eventInfo.end.utc()
     utcNow = datetime.datetime.now(datetime.UTC)
-    e = PostedEvents.objects.create(title = eventInfo.title,
-                                    start = utcStart,
-                                    end = utcEnd,
-                                    timezone = eventInfo.timezone,
-                                    locationName = eventInfo.locationName,
-                                    streetAddress = eventInfo.streetAddress,
-                                    city = eventInfo.city,
-                                    state = eventInfo.state,
-                                    zip = eventInfo.zip,
-                                    country = eventInfo.country,
-                                    description = eventInfo.description,
-                                    instructions = eventInfo.instructions,
+    e = PostedEvents.objects.create(eventInfo=job.eventInfo,
                                     dateCreated = utcNow,
                                     datePublished = utcNow,
                                     manageLink = result.manageLink if result.manageLink is not None else "",
@@ -105,7 +92,6 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
                                     gCalLink = result.gCalLink if result.gCalLink is not None else "",
                                     zoomLink = result.zoomLink if result.zoomLink is not None else "",
                                     zoomAccount = result.zoomAccount if result.zoomAccount is not None else "",
-                                    zoomRequired = eventInfo.zoomRequired,
                                     creator = job.creator,
                                     authorizer = job.creator,
                                     owner = job.owner,
@@ -114,14 +100,14 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
 
     # Send email
     try:
-        messageText = f""" Your event {eventInfo.title} was published successfully. Here are the links.
+        messageText = f""" Your event {job.eventInfo.title} was published successfully. Here are the links.
         Zoom Link ({result.zoomAccount}): {result.zoomLink}
         AN Share Link: {result.shareLink}
         AN Manage Link: {result.manageLink}
         Google Calendar Link: {result.gCalLink}"""
         EmailApi.sendEmailFromWebsiteAccount(
             toAddress=job.creator.email,
-            subject=f"Published {eventInfo.title} event succesfully",
+            subject=f"Published {job.eventInfo.title} event succesfully",
             messageText=messageText,
         )
     except Exception as err:
@@ -131,7 +117,7 @@ def _finishDirectPublish(job: PublishJob, eventInfo, result) -> None:
         logger.exception(err)
 
 
-def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
+def _finishDelegatedPublish(job: PublishJob, result) -> None:
     """Persist a successful DELEGATED publish: flip the DelegatedEvents row to
     APPROVED BEFORE creating the PostedEvents row (today's ordering - keep it),
     then email the approver and the requester."""
@@ -139,18 +125,7 @@ def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
     utcNow = datetime.datetime.now(datetime.UTC)
     event.status = DelegatedEvents.Status.APPROVED
     event.save()
-    e = PostedEvents.objects.create(title = eventInfo.title,
-                                    start = event.start,
-                                    end = event.end,
-                                    timezone = event.timezone,
-                                    locationName = event.locationName,
-                                    streetAddress = event.streetAddress,
-                                    city = event.city,
-                                    state = event.state,
-                                    zip = event.zip,
-                                    country = event.country,
-                                    description = event.description,
-                                    instructions = event.instructions,
+    e = PostedEvents.objects.create(eventInfo=job.eventInfo,
                                     dateCreated = utcNow,
                                     datePublished = utcNow,
                                     manageLink = result.manageLink if result.manageLink is not None else "",
@@ -158,7 +133,6 @@ def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
                                     gCalLink = result.gCalLink if result.gCalLink is not None else "",
                                     zoomLink = result.zoomLink if result.zoomLink is not None else "",
                                     zoomAccount = result.zoomAccount if result.zoomAccount is not None else "",
-                                    zoomRequired = eventInfo.zoomRequired,
                                     creator = event.creator,
                                     authorizer = event.approver,
                                     owner = event.owner,
@@ -167,19 +141,19 @@ def _finishDelegatedPublish(job: PublishJob, eventInfo, result) -> None:
 
     # Send email
     try:
-        messageText = f""" Your event {eventInfo.title} was approved by {event.approver.getUserNameString()} published successfully. Here are the links.
+        messageText = f""" Your event {job.eventInfo.title} was approved by {event.approver.getUserNameString()} published successfully. Here are the links.
         Zoom Link ({result.zoomAccount}): {result.zoomLink}
         AN Share Link: {result.shareLink}
         AN Manage Link: {result.manageLink}
         Google Calendar Link: {result.gCalLink}"""
         EmailApi.sendEmailFromWebsiteAccount(
             toAddress=event.approver.email,
-            subject=f"Published {eventInfo.title} event succesfully",
+            subject=f"Published {job.eventInfo.title} event succesfully",
             messageText=messageText,
         )
         EmailApi.sendEmailFromWebsiteAccount(
             toAddress=event.creator.email,
-            subject=f"Published {eventInfo.title} event succesfully",
+            subject=f"Published {job.eventInfo.title} event succesfully",
             messageText=messageText,
         )
     except Exception as err:
@@ -229,8 +203,8 @@ def publishEventJob(jobId):
             if eventInfo.eventHost == EventAutomationDriver.EventHosts.AN:
                 result = EventAutomationDriver.ANEventPublishResult(
                     type=EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED,
-                    zoomAccount="events@austindsa.org (demo)" if eventInfo.zoomRequired else "",
-                    zoomLink="https://us02web.zoom.us/j/0000000000" if eventInfo.zoomRequired else "",
+                    zoomAccount="events@austindsa.org (demo)" if eventInfo.zoomRequired() else "",
+                    zoomLink="https://us02web.zoom.us/j/0000000000" if eventInfo.zoomRequired() else "",
                     manageLink="https://actionnetwork.org/events/demo-event/manage",
                     shareLink="https://actionnetwork.org/events/demo-event",
                     gCalLink="https://calendar.google.com/calendar/u/0/r/eventedit",
@@ -238,8 +212,8 @@ def publishEventJob(jobId):
             elif eventInfo.eventHost == EventAutomationDriver.EventHosts.ST:
                 result = EventAutomationDriver.STEventPublishResult(
                     type=EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED,
-                    zoomAccount="events@austindsa.org (demo)" if eventInfo.zoomRequired else "",
-                    zoomLink="https://us02web.zoom.us/j/0000000000" if eventInfo.zoomRequired else "",
+                    zoomAccount="events@austindsa.org (demo)" if eventInfo.zoomRequired() else "",
+                    zoomLink="https://us02web.zoom.us/j/0000000000" if eventInfo.zoomRequired() else "",
                     manageLink="https://actionnetwork.org/events/demo-event/manage",
                     shareLink="https://actionnetwork.org/events/demo-event",
                     gCalLink="https://calendar.google.com/calendar/u/0/r/eventedit",
@@ -280,9 +254,9 @@ def publishEventJob(jobId):
         if result.type == EventAutomationDriver.EventPublishResult.ResultType.PUBLISHED:
             logger.info("PublishEventJob: Event published successfully with result %s", str(result))
             if job.kind == PublishJob.Kind.DELEGATED:
-                _finishDelegatedPublish(job, eventInfo, result)
+                _finishDelegatedPublish(job, result)
             else:
-                _finishDirectPublish(job, eventInfo, result)
+                _finishDirectPublish(job, result)
             job.status = PublishJob.Status.PUBLISHED
         elif result.type == EventAutomationDriver.EventPublishResult.ResultType.UNRESOLVEABLE_CONFLICT:
             logger.info("PublishEventJob: Publish failed with unresolveable conflicts %s", str(result))

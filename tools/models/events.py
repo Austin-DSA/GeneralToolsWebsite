@@ -108,6 +108,9 @@ class EventInfo(models.Model):
 
     def getStart(self) -> DateTimeWithAcceptedTimeZone:
         return DateTimeWithAcceptedTimeZone(wallTime=self.getStartLocalized().replace(tzinfo=None), zoneName=self.timezone)
+
+    def getEnd(self) -> DateTimeWithAcceptedTimeZone:
+            return DateTimeWithAcceptedTimeZone(wallTime=self.getEndLocalized().replace(tzinfo=None), zoneName=self.timezone)
     
     def getEventInfoObject(self) -> EventAutomationDriver.ANEventInfo | EventAutomationDriver.STEventInfo | None:
         if self.eventHost == EventAutomationDriver.EventHosts.AN:
@@ -143,7 +146,7 @@ class EventInfo(models.Model):
                 imageURL=self.imageURL
             )
         else:
-            logger.error("Unable to create EventInfo object from model becuase of unkown host %s", self.eventHost)
+            logger.error("Unable to create EventInfo object from model becuase of unknown host %s", self.eventHost)
             return None
 
 
@@ -253,7 +256,7 @@ class DelegatedEvents(models.Model):
         # the request; everyone else gets the read-only detail page (the
         # approve view rejects them anyway).
         if self.canBeApprovedBy(user):
-            return reverse("approve-delegated-event", kwargs={ "id" :self.id})
+            return reverse("approve-delegated-event", kwargs={ "eventId" :self.id})
         return reverse("delegated-event-detail", kwargs={"pk" : self.id})
 
 

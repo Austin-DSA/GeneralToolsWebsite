@@ -14,8 +14,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from tools.EventAutomation import EventAutomationDriver
-from tools.eventViews import _buildEventPayload
-from tools.models import DelegatedEvents, EventOwners, PostedEvents, PublishJob
+from tools.models import DelegatedEvents, EventOwners, PostedEvents, PublishJob, EventInfo
 from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
 from tools.timezones import DateTimeWithAcceptedTimeZone
 
@@ -47,10 +46,11 @@ def eventFormData(ownerName):
         "city": "Austin",
         "state": "TX",
         "country": "US",
+        "host" : "0" # AN
     }
 
 
-def makeEventInfo(**overrides):
+def makeANEventInfo(**overrides):
     fields = dict(
         title="Reading Group",
         eventType=2,  # HYBRID
@@ -61,14 +61,31 @@ def makeEventInfo(**overrides):
         city="Austin",
         state="TX",
         zip=78758,
+        descriptionHTML="Chapter reading group",
+        instructions="Look for the red banner",
+        country="US",
+    )
+    fields.update(overrides)
+    return EventAutomationDriver.ANEventInfo(**fields)
+
+def makeEventInfoObject(**overrides):
+    fields = dict(
+        title="Reading Group",
+        eventType=2,  # HYBRID
+        start=DateTimeWithAcceptedTimeZone(wallTime=datetime.datetime(2030, 7, 1, 18, 0), zoneName="America/Chicago").utc(),
+        end=DateTimeWithAcceptedTimeZone(wallTime=datetime.datetime(2030, 7, 1, 19, 0), zoneName="America/Chicago").utc(),
+        timezone="America/Chicago",
+        locationName="Little Walnut Creek Library",
+        streetAddress="835 W Rundberg Ln",
+        city="Austin",
+        state="TX",
+        zip=78758,
         description="Chapter reading group",
         instructions="Look for the red banner",
         country="US",
-        zoomRequired=True,
     )
     fields.update(overrides)
-    return EventAutomationDriver.EventInfo(**fields)
-
+    return EventInfo.objects.create(**fields)
 
 def publishedResult(**overrides):
     fields = dict(
@@ -95,11 +112,8 @@ def serializedGCalConflict(title="Tenant union mixer"):
 
 def makePostedEvent(**overrides):
     eventMoment = datetime.datetime(2030, 7, 1, 23, 0, tzinfo=datetime.UTC)
+    eventInfo = makeEventInfoObject()
     fields = dict(
-        title="Reading Group", start=eventMoment, end=eventMoment,
-        timezone="America/Chicago",
-        locationName="", streetAddress="", city="", state="", zip="", country="",
-        description="", instructions="",
         dateCreated=eventMoment, datePublished=eventMoment,
         manageLink="https://an.example/manage",
         shareLink="https://an.example/share",
@@ -107,6 +121,7 @@ def makePostedEvent(**overrides):
         zoomLink="https://zoom.example/j/123",
         zoomAccount="events@austindsa.org",
         reason="",
+        eventInfo=eventInfo
     )
     fields.update(overrides)
     return PostedEvents.objects.create(**fields)
@@ -134,7 +149,7 @@ class NewEventEnqueueTests(LoginClientMixin, TestCase):
         self.owner = makeOwner("Education Committee", authorizers=[self.publisher])
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_post_creates_job_and_redirects_to_status_page(self, publishEvent, sendEmail):
         publishEvent.return_value = publishedResult()
         self.loginAs(self.publisher)
@@ -143,14 +158,14 @@ class NewEventEnqueueTests(LoginClientMixin, TestCase):
         self.assertEqual(job.kind, PublishJob.Kind.DIRECT)
         self.assertEqual(job.creator, self.publisher)
         self.assertEqual(job.owner, self.owner)
-        self.assertEqual(job.payload["title"], "Reading Group")
-        self.assertEqual(job.payload["timezone"], "US/Central")
+        self.assertEqual(job.eventInfo.title, "Reading Group")
+        self.assertEqual(job.eventInfo.timezone, "US/Central")
         # Immediate mode ran the task inline within the POST.
         self.assertEqual(job.status, PublishJob.Status.PUBLISHED)
         self.assertRedirects(resp, statusUrl(job))
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_redirect_target_renders_the_existing_success_template(self, publishEvent, sendEmail):
         publishEvent.return_value = publishedResult()
         self.loginAs(self.publisher)
@@ -170,34 +185,37 @@ class ApproveDelegatedEnqueueTests(LoginClientMixin, TestCase):
         self.requester = UserFactory.make("requester")
         self.approver = UserFactory.make("approver", perms=("approveDelegatedEvent",))
         self.owner = makeOwner("Education Committee", authorizers=[self.approver])
-        self.event = DelegatedEvents.objects.create(
+        self.eventInfo = makeEventInfoObject(
             title="Tabling at the farmers market",
             start=datetime.datetime(2030, 7, 1, 23, 0, tzinfo=datetime.UTC),
             end=datetime.datetime(2030, 7, 2, 0, 0, tzinfo=datetime.UTC),
             timezone="America/Chicago",
             locationName="", streetAddress="", city="Austin", state="TX",
-            zip="", country="US", description="Flyers", instructions="",
+            zip="", country="US", description="Flyers", instructions=""
+        )
+        self.event = DelegatedEvents.objects.create(
+            eventInfo=self.eventInfo,
             dateCreated=datetime.datetime.now(datetime.UTC),
             creator=self.requester, owner=self.owner,
             status=DelegatedEvents.Status.REQUESTED,
         )
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_approve_post_creates_delegated_job_and_redirects(self, publishEvent, sendEmail):
         publishEvent.return_value = publishedResult()
         self.loginAs(self.approver)
         resp = self.client.post(
-            reverse("approve-delegated-event", kwargs={"id": self.event.id}),
+            reverse("approve-delegated-event", kwargs={"eventId": self.event.id}),
             {"approve": "YES", "reason": "Looks good"},
         )
         job = PublishJob.objects.get()
         self.assertEqual(job.kind, PublishJob.Kind.DELEGATED)
         self.assertEqual(job.delegatedEvent, self.event)
         self.assertEqual(job.creator, self.approver)
-        self.assertTrue(job.payload["ignoreResolveableConflicts"])  # forced by the approve flow
-        self.assertEqual(job.payload["approverId"], self.approver.id)
-        self.assertEqual(job.payload["reason"], "Looks good")
+        self.assertTrue(job.ignoreResolveableConflicts)  # forced by the approve flow
+        self.assertEqual(job.creator, self.approver)
+        self.assertEqual(job.delegatedEvent.reason, "Looks good")
         self.assertRedirects(resp, statusUrl(job), fetch_redirect_response=False)
         # Inline run flipped the request and published.
         self.event.refresh_from_db()
@@ -205,12 +223,12 @@ class ApproveDelegatedEnqueueTests(LoginClientMixin, TestCase):
         self.assertEqual(job.status, PublishJob.Status.PUBLISHED)
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_published_delegated_status_page_redirects_to_detail(self, publishEvent, sendEmail):
         publishEvent.return_value = publishedResult()
         self.loginAs(self.approver)
         self.client.post(
-            reverse("approve-delegated-event", kwargs={"id": self.event.id}),
+            reverse("approve-delegated-event", kwargs={"eventId": self.event.id}),
             {"approve": "YES", "reason": ""},
         )
         job = PublishJob.objects.get()
@@ -222,11 +240,11 @@ class ApproveDelegatedEnqueueTests(LoginClientMixin, TestCase):
         )
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_deny_branch_is_unchanged_and_enqueues_nothing(self, publishEvent, sendEmail):
         self.loginAs(self.approver)
         resp = self.client.post(
-            reverse("approve-delegated-event", kwargs={"id": self.event.id}),
+            reverse("approve-delegated-event", kwargs={"eventId": self.event.id}),
             {"approve": "NO", "reason": "Conflicts with the GBM"},
         )
         self.assertRedirects(
@@ -248,8 +266,9 @@ class PublishStatusPageTests(LoginClientMixin, TestCase):
         self.superuser = UserFactory.superuser("super")
 
     def makeJob(self, status=PublishJob.Status.PENDING, kind=PublishJob.Kind.DIRECT, **kwargs):
+        eventInfo=makeEventInfoObject(title="Reading Group")
         return PublishJob.objects.create(
-            kind=kind, status=status, payload={"title": "Reading Group"},
+            kind=kind, status=status, eventInfo=eventInfo,
             creator=self.creator, **kwargs,
         )
 
@@ -389,16 +408,15 @@ class PublishAnywayTests(LoginClientMixin, TestCase):
         self.owner = makeOwner("Education Committee", authorizers=[self.creator])
 
     def makeConflictJob(self, **payloadOverrides):
-        payload = _buildEventPayload(makeEventInfo(), False)
-        payload.update(payloadOverrides)
+        eventInfo = makeEventInfoObject(**payloadOverrides)
         return PublishJob.objects.create(
             kind=PublishJob.Kind.DIRECT, status=PublishJob.Status.CONFLICT,
-            payload=payload, conflicts=[serializedGCalConflict()],
+            eventInfo=eventInfo, conflicts=[serializedGCalConflict()],
             creator=self.creator, owner=self.owner,
         )
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_clones_the_job_with_the_ignore_flag_and_redirects(self, publishEvent, sendEmail):
         publishEvent.return_value = publishedResult()
         job = self.makeConflictJob()
@@ -408,8 +426,8 @@ class PublishAnywayTests(LoginClientMixin, TestCase):
         self.assertEqual(newJob.kind, PublishJob.Kind.DIRECT)
         self.assertEqual(newJob.creator, self.creator)
         self.assertEqual(newJob.owner, self.owner)
-        self.assertTrue(newJob.payload["ignoreResolveableConflicts"])
-        self.assertEqual(newJob.payload["title"], job.payload["title"])
+        self.assertTrue(newJob.ignoreResolveableConflicts)
+        self.assertEqual(newJob.eventInfo.title, job.eventInfo.title)
         self.assertRedirects(resp, statusUrl(newJob))
         # Immediate mode published the clone inline; the source job is untouched.
         self.assertEqual(newJob.status, PublishJob.Status.PUBLISHED)
@@ -432,13 +450,14 @@ class PublishAnywayTests(LoginClientMixin, TestCase):
 
     def test_rejects_a_job_that_is_not_a_direct_conflict(self):
         self.loginAs(self.creator)
+        eventInfo = makeEventInfoObject()
         publishedJob = PublishJob.objects.create(
             kind=PublishJob.Kind.DIRECT, status=PublishJob.Status.PUBLISHED,
-            payload={}, creator=self.creator,
+            eventInfo=eventInfo, creator=self.creator,
         )
         delegatedConflict = PublishJob.objects.create(
             kind=PublishJob.Kind.DELEGATED, status=PublishJob.Status.CONFLICT,
-            payload={}, creator=self.creator,
+            eventInfo=eventInfo, creator=self.creator,
         )
         for job in (publishedJob, delegatedConflict):
             with self.subTest(job=job.id):
@@ -453,7 +472,7 @@ class PublishAnywayTests(LoginClientMixin, TestCase):
         job = self.makeConflictJob()
         sibling = PublishJob.objects.create(
             kind=PublishJob.Kind.DIRECT, status=PublishJob.Status.RUNNING,
-            payload={**job.payload, "ignoreResolveableConflicts": True},
+            ignoreResolveableConflicts=True, eventInfo=job.eventInfo,
             creator=self.creator, owner=self.owner,
         )
         self.loginAs(self.creator)
@@ -465,7 +484,7 @@ class PublishAnywayTests(LoginClientMixin, TestCase):
         job = self.makeConflictJob()
         sibling = PublishJob.objects.create(
             kind=PublishJob.Kind.DIRECT, status=PublishJob.Status.PUBLISHED,
-            payload=dict(job.payload), creator=self.creator, owner=self.owner,
+            eventInfo=job.eventInfo, ignoreResolveableConflicts=job.ignoreResolveableConflicts, creator=self.creator, owner=self.owner,
             postedEvent=makePostedEvent(),
         )
         self.loginAs(self.creator)
@@ -474,13 +493,13 @@ class PublishAnywayTests(LoginClientMixin, TestCase):
         self.assertRedirects(resp, statusUrl(sibling))
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_failed_sibling_does_not_block_a_retry(self, publishEvent, sendEmail):
         publishEvent.return_value = publishedResult()
         job = self.makeConflictJob()
         PublishJob.objects.create(
             kind=PublishJob.Kind.DIRECT, status=PublishJob.Status.FAILED,
-            payload=dict(job.payload), creator=self.creator, owner=self.owner,
+            eventInfo=job.eventInfo, ignoreResolveableConflicts=job.ignoreResolveableConflicts, creator=self.creator, owner=self.owner,
         )
         self.loginAs(self.creator)
         resp = self.client.post(publishAnywayUrl(job))
@@ -489,18 +508,16 @@ class PublishAnywayTests(LoginClientMixin, TestCase):
         self.assertRedirects(resp, statusUrl(newJob))
 
     @patch("tools.tasks.EmailApi.sendEmailFromWebsiteAccount")
-    @patch("tools.tasks.EventAutomationDriver.publishEvent")
+    @patch("tools.tasks.EventAutomationDriver.publishEventAN")
     def test_a_different_event_does_not_block(self, publishEvent, sendEmail):
         # The dedup key is (creator, title, startIso) - someone publishing two
         # different events back to back must not be blocked.
         publishEvent.return_value = publishedResult()
         job = self.makeConflictJob()
-        otherPayload = _buildEventPayload(
-            makeEventInfo(title="Different Event"), False,
-        )
+        newEventInfo=makeEventInfoObject(title="Different Event")
         PublishJob.objects.create(
             kind=PublishJob.Kind.DIRECT, status=PublishJob.Status.RUNNING,
-            payload=otherPayload, creator=self.creator, owner=self.owner,
+            eventInfo=newEventInfo, ignoreResolveableConflicts=False, creator=self.creator, owner=self.owner,
         )
         self.loginAs(self.creator)
         self.client.post(publishAnywayUrl(job))

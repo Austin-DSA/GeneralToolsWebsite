@@ -19,7 +19,7 @@
     </tr>
     {% for row in stuckRequestRows %}
     <tr class="row-attention">
-      <td class="md:whitespace-nowrap"><b>{{ row.event.title }}</b></td>
+      <td class="md:whitespace-nowrap"><b>{{ row.event.eventInfo.title }}</b></td>
       <td data-label="Owner"><a href="{% url 'manage-event-owner' row.owner.id %}">{{ row.owner.name }}</a></td>
       <td data-label="Why stuck">{{ row.whyStuck }}</td>
       <td data-label="Requester">{{ row.event.creator.getDisplayName }}</td>

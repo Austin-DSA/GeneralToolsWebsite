@@ -310,10 +310,6 @@ def approve_delegated_event(request, eventId):
         formData = form.cleaned_data
         if formData[ApproveDelegatedEventForm.Keys.APPROVE] == "YES":
             logger.info("ApprovedDelegatedEvent: Authorizer %s approved the event %d", request.user.getUserNameString(), eventId)
-            eventInfo = event.eventInfo.getEventInfoObject()
-            if not eventInfo:
-                logger.error("ApprovedDelegateEvent: EventInfo for %d could not be created", eventId)
-                return render(request, "tools/approve-delegated-event/unknown.html", {"errorStr": "Could not create the event info for creation."}) 
             # The publish runs in the Huey worker, same as new_event. The
             # request row only flips to APPROVED when the worker actually
             # publishes (tasks._finishDelegatedPublish), so a failed publish
@@ -330,7 +326,7 @@ def approve_delegated_event(request, eventId):
                 creator=request.user,
                 owner=event.owner,
                 delegatedEvent=event,
-                eventInfo=eventInfo.eventInfo,
+                eventInfo=event.eventInfo,
                 ignoreResolveableConflicts=True
             )
             publishEventJob(job.pk)

@@ -40,7 +40,7 @@ def _detailHref(event) -> str:
 
 
 def _approveHref(event) -> str:
-    return f'href="{reverse("approve-delegated-event", kwargs={"id": event.id})}"'
+    return f'href="{reverse("approve-delegated-event", kwargs={"eventId": event.id})}"'
 
 
 @fastHashing

@@ -31,7 +31,7 @@ urlpatterns = [
 
     path("new-event", eventViews.new_event, name="new-event"),
     path("new-delegated-event", eventViews.new_delegated_event, name="new-delegated-event"),
-    path("approve-delegated-event/<int:id>", eventViews.approve_delegated_event, name="approve-delegated-event"),
+    path("approve-delegated-event/<int:eventId>", eventViews.approve_delegated_event, name="approve-delegated-event"),
     # --- Publish jobs (spinner page + poll endpoint + force-publish) ---
     path("publish-status/<int:jobId>", eventViews.publish_status, name="publish-status"),
     path("publish-status/<int:jobId>.json", eventViews.publish_status_json, name="publish-status-json"),

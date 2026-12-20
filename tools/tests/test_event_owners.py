@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 from django.test import TestCase
 from django.urls import reverse
-
-from tools.forms import EventOwnerForm, NewEventForm
-from tools.models import DelegatedEvents, EventOwners, PostedEvents
+from tools.forms import EventOwnerForm
+from tools.events.forms import NewEventForm
+from tools.models import DelegatedEvents, EventOwners, PostedEvents, EventInfo
 
 from tools.tests.support import LoginClientMixin, UserFactory, fastHashing
 
@@ -30,7 +30,7 @@ def makeOwner(name, isPermanent=False, expiration=FUTURE, authorizers=()):
 
 
 def makeDelegatedRequest(owner, creator, title="Tabling at the farmers market"):
-    return DelegatedEvents.objects.create(
+    eventInfo = EventInfo.objects.create(
         title=title,
         start=datetime.datetime(2030, 6, 1, 18, 0, tzinfo=datetime.UTC),
         end=datetime.datetime(2030, 6, 1, 19, 0, tzinfo=datetime.UTC),
@@ -43,6 +43,9 @@ def makeDelegatedRequest(owner, creator, title="Tabling at the farmers market"):
         country="US",
         description="A table, some flyers",
         instructions="Look for the red banner",
+    )
+    return DelegatedEvents.objects.create(
+        eventInfo=eventInfo,
         dateCreated=datetime.datetime.now(datetime.UTC),
         creator=creator,
         owner=owner,
@@ -64,6 +67,7 @@ def eventFormData(ownerName):
         "city": "Austin",
         "state": "TX",
         "country": "US",
+        "host" : "0"
     }
 
 
@@ -344,7 +348,7 @@ class OwnerHealthEnforcementTests(LoginClientMixin, TestCase):
     def test_new_event_rejects_unhealthy_owner_as_invalid_choice(self):
         makeOwner("Old Working Group", expiration=PAST, authorizers=[self.publisher])
         self.loginAs(self.publisher)
-        with patch("tools.eventViews.EventAutomationDriver.publishEvent") as publishEvent:
+        with patch("tools.events.views.EventAutomationDriver.publishEventAN") as publishEvent:
             resp = self.client.post(reverse("new-event"), eventFormData("Old Working Group"))
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "could not be validated")
@@ -357,8 +361,8 @@ class OwnerHealthEnforcementTests(LoginClientMixin, TestCase):
         expiredOwner = makeOwner("Old Working Group", expiration=PAST,
                                  authorizers=[self.publisher])
         self.loginAs(self.publisher)
-        with patch("tools.forms._activeOwnerQueryset", EventOwners.objects.all), \
-             patch("tools.eventViews.EventAutomationDriver.publishEvent") as publishEvent:
+        with patch("tools.events.forms._activeOwnerQueryset", EventOwners.objects.all), \
+             patch("tools.events.views.EventAutomationDriver.publishEventAN") as publishEvent:
             resp = self.client.post(reverse("new-event"), eventFormData(expiredOwner.name))
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "no longer active")
@@ -369,8 +373,8 @@ class OwnerHealthEnforcementTests(LoginClientMixin, TestCase):
         expiredOwner = makeOwner("Old Working Group", expiration=PAST,
                                  authorizers=[self.publisher])
         self.loginAs(self.requester)
-        with patch("tools.forms._activeOwnerQueryset", EventOwners.objects.all), \
-             patch("tools.eventViews.EventAutomationDriver.publishEvent") as publishEvent:
+        with patch("tools.events.forms._activeOwnerQueryset", EventOwners.objects.all), \
+             patch("tools.events.views.EventAutomationDriver.publishEventAN") as publishEvent:
             resp = self.client.post(reverse("new-delegated-event"), eventFormData(expiredOwner.name))
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "no longer active")
@@ -382,7 +386,7 @@ class OwnerHealthEnforcementTests(LoginClientMixin, TestCase):
         # requests: an owner nobody can approve for is not a valid choice.
         makeOwner("Orphan Committee")
         self.loginAs(self.requester)
-        with patch("tools.eventViews.EventAutomationDriver.publishEvent") as publishEvent:
+        with patch("tools.events.views.EventAutomationDriver.publishEventAN") as publishEvent:
             resp = self.client.post(reverse("new-delegated-event"), eventFormData("Orphan Committee"))
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "could not be validated")
