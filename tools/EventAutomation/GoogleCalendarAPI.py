@@ -14,6 +14,8 @@ from ..timezones import DateTimeWithAcceptedTimeZone
 
 logger = logging.getLogger(__name__)
 
+class GCalAPIException(Exception):
+    pass
 
 class Constants:
     SCOPES = ["https://www.googleapis.com/auth/calendar"]
@@ -31,6 +33,7 @@ class Constants:
         class Date:
             TIME = "dateTime"
             TIMEZONE = "timeZone"
+            DATE = "date"
 
 
 @dataclasses.dataclass
@@ -52,8 +55,20 @@ class Event:
         }
 
     @staticmethod
-    def convertDictToDatetime(d: dict) -> DateTimeWithAcceptedTimeZone:
-        time = datetime.datetime.fromisoformat(d[Constants.EventKeys.Date.TIME])
+    def convertDictToDatetime(d: dict, assumeDateIsStart: bool = False) -> DateTimeWithAcceptedTimeZone | None:
+        if Constants.EventKeys.Date.TIME in d:
+            time = datetime.datetime.fromisoformat(d[Constants.EventKeys.Date.TIME])
+        elif Constants.EventKeys.Date.DATE in d:
+            # When we rely on the DATE field it is for day long events
+            # So we will just put in a day long time span based on if we should assume this 
+            time = datetime.datetime.strptime(d[Constants.EventKeys.Date.DATE], "%F")
+            if assumeDateIsStart:
+                time.replace(hour=8, minute=0, second=0)
+            else:
+                time.replace(hour=23, minute=0, second=0)
+        else:
+            logger.error("Date dict contains neither date nor time: %s", d)
+            return None
         if Constants.EventKeys.Date.TIMEZONE in d:
             timezone = d[Constants.EventKeys.Date.TIMEZONE]
         else:
@@ -62,13 +77,20 @@ class Event:
         return DateTimeWithAcceptedTimeZone.fromLocalized(localizedDateTime=time, zoneName=timezone)
 
     @staticmethod
-    def fromApiDict(d: dict):
+    def fromApiDict(d: dict) -> "Event | None":
+        logger.info("Parsing API dict: %s", d)
         title = d[Constants.EventKeys.TITLE]
         description = ""
         if Constants.EventKeys.DESCRIPTION in d:
             description = d[Constants.EventKeys.DESCRIPTION]
-        start = Event.convertDictToDatetime(d[Constants.EventKeys.START])
-        end = Event.convertDictToDatetime(d[Constants.EventKeys.END])
+        if Constants.EventKeys.START not in d or Constants.EventKeys.END not in d:
+            logger.error("Failed to parse API Dict as it has either no start or end object: %s", d)
+            return None
+        start = Event.convertDictToDatetime(d[Constants.EventKeys.START], assumeDateIsStart=True)
+        end = Event.convertDictToDatetime(d[Constants.EventKeys.END], assumeDateIsStart=False)
+        if start is None or end is None:
+            logger.error("While parsing API dict we found no start or end date: %s", d)
+            return None
         location = None
         if Constants.EventKeys.LOCATION in d:
             location = d[Constants.EventKeys.LOCATION]
@@ -172,7 +194,9 @@ class GoogleCalendarAPI:
                     .execute()
                 )
                 for event in response["items"]:
-                    result.append(Event.fromApiDict(event))
+                    resultEvent = Event.fromApiDict(event)
+                    if resultEvent is not None:
+                        result.append(resultEvent)
                 pageToken = response.get("nextPageToken")
                 if not pageToken:
                     break
@@ -196,7 +220,14 @@ class GoogleCalendarAPI:
                 .insert(calendarId=self.config.calendarId, body=body)
                 .execute()
             )
-            return Event.fromApiDict(response).link
+            resultEvent = Event.fromApiDict(response)
+            if resultEvent is None:
+                logger.error("Recieved unparseable response while creating event %s", response)
+                raise GCalAPIException(f"Recieved unparseable response while creating event {response}")
+            if resultEvent.link is None:
+                logger.error("Recieved no link for the google cal event creation response: %s", response)
+                raise GCalAPIException(f"Recieved no link for the google cal event creation response: {response}")
+            return resultEvent.link
 
     # def getCalendars(self):
     #     with googleapiclient.discovery.build(Constants.CALENDAR_SEVRVICE, Constants.CALENDAR_SERVICE_VERSION, credentials=self.delegatedCreds) as service:
