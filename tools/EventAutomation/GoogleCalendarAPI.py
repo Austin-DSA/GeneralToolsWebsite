@@ -61,7 +61,7 @@ class Event:
         elif Constants.EventKeys.Date.DATE in d:
             # When we rely on the DATE field it is for day long events
             # So we will just put in a day long time span based on if we should assume this 
-            time = datetime.datetime.strptime(d[Constants.EventKeys.Date.DATE], "%F")
+            time = datetime.datetime.strptime(d[Constants.EventKeys.Date.DATE], "%Y-%m-%d")
             if assumeDateIsStart:
                 time.replace(hour=8, minute=0, second=0)
             else:
